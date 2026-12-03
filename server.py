@@ -5661,26 +5661,48 @@ def fast_detect_open_ports(host, ports, max_workers=200, timeout=0.10):
                 open_ports.append(p)
     return open_ports
 
-def discover_alive_hosts(hosts_to_check, max_workers=75, timeout=0.08):
+def discover_alive_hosts(hosts_to_check, max_workers=128, timeout=0.08, probe_ports=None, use_icmp=None):
+    """
+    Fast parallel host liveness sweep on a chunk of hosts (typically <= 256 IPs).
+    Uses fast non-blocking TCP connect probes (combining common ports + target task ports),
+    with optional ICMP ping for small subnets so large /16-/8 chunked sweeps never spawn
+    thousands of ping subprocesses.
+    """
     if len(hosts_to_check) <= 1:
-        return hosts_to_check
+        return list(hosts_to_check)
+
+    default_ports = [443, 80, 22, 8443, 8080, 445, 53, 3389]
+    extra_ports = []
+    if probe_ports:
+        for p in probe_ports[:6]:
+            try:
+                pi = int(p)
+                if 1 <= pi <= 65535 and pi not in default_ports:
+                    extra_ports.append(pi)
+            except Exception:
+                pass
+    tcp_probe_ports = extra_ports + default_ports
+    enable_icmp = (len(hosts_to_check) <= 64) if use_icmp is None else bool(use_icmp)
 
     def check_alive(h):
-        try:
-            safe_h = validate_scan_target_host(str(h))
-            res = subprocess.run(["ping", "-c", "1", "-W", "1", "--", safe_h], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if res.returncode == 0:
-                return safe_h
-        except Exception:
-            pass
-        for p in [80, 443, 22, 53, 445, 8080, 8096, 8443, 3389]:
+        host_str = str(h)
+        for p in tcp_probe_ports:
             try:
                 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 s.settimeout(timeout)
-                code = s.connect_ex((str(h), p))
+                code = s.connect_ex((host_str, p))
                 s.close()
+                # 0 = open, 111 (ECONNREFUSED) / 104 (ECONNRESET) = host is alive & responding
                 if code == 0 or code in (111, 104):
-                    return str(h)
+                    return host_str
+            except Exception:
+                pass
+        if enable_icmp:
+            try:
+                safe_h = validate_scan_target_host(host_str)
+                res = subprocess.run(["ping", "-c", "1", "-W", "1", "--", safe_h], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if res.returncode == 0:
+                    return safe_h
             except Exception:
                 pass
         return None
@@ -5689,23 +5711,95 @@ def discover_alive_hosts(hosts_to_check, max_workers=75, timeout=0.08):
         alive = [h for h in ex.map(check_alive, hosts_to_check) if h]
     return alive
 
-def parse_all_hosts_from_cidr(cidr_str, max_limit=512):
-    hosts = []
-    parts = [p.strip() for p in cidr_str.replace(";", ",").split(",") if p.strip()]
+
+def _cidr_part_descriptor(part: str):
+    """Return ('net', ip_network, base_int, host_count) or ('host', clean_host, 0, 1)."""
+    if "/" in part:
+        try:
+            net = ipaddress.ip_network(part, strict=False)
+            max_prefix = 31 if net.version == 4 else 127
+            if net.prefixlen < max_prefix and net.num_addresses > 2:
+                return ("net", net, int(net.network_address) + 1, net.num_addresses - 2)
+            return ("net", net, int(net.network_address), net.num_addresses)
+        except Exception:
+            return ("host", part, 0, 1)
+    clean_host = part.split(":", 1)[0] if ":" in part else part
+    return ("host", clean_host, 0, 1)
+
+
+def estimate_cidr_host_count(cidr_str: str) -> int:
+    """Compute exact candidate host count in O(1) memory even for /8 or /16 blocks."""
+    total = 0
+    parts = [p.strip() for p in str(cidr_str or "").replace(";", ",").split(",") if p.strip()]
     for part in parts:
-        if "/" in part:
-            try:
-                net = ipaddress.ip_network(part, strict=False)
-                for ip in net.hosts():
-                    hosts.append(str(ip))
-                    if len(hosts) >= max_limit:
-                        break
-            except Exception:
-                hosts.append(part)
+        _, _, _, count = _cidr_part_descriptor(part)
+        total += count
+    return total
+
+
+def iter_cidr_host_chunks(cidr_str: str, chunk_size: int = 256, start_offset: int = 0):
+    """
+    Memory-safe O(1)-seek streaming generator over any CIDR / IP / hostname target string.
+    Yields (hosts_chunk: list[str], chunk_start_offset: int, chunk_end_offset: int).
+    Supports arbitrarily large networks (/16, /8) without ever loading all IPs into RAM.
+    """
+    chunk_size = max(1, int(chunk_size or 256))
+    start_offset = max(0, int(start_offset or 0))
+    parts = [p.strip() for p in str(cidr_str or "").replace(";", ",").split(",") if p.strip()]
+
+    global_cursor = 0
+    buf = []
+    buf_start = None
+
+    for part in parts:
+        kind, obj, base_int, count = _cidr_part_descriptor(part)
+        seg_end = global_cursor + count
+        if start_offset >= seg_end:
+            global_cursor = seg_end
+            continue
+
+        local_idx = max(0, start_offset - global_cursor)
+        if kind == "host":
+            if buf_start is None:
+                buf_start = global_cursor
+            buf.append(obj)
+            global_cursor = seg_end
+            if len(buf) >= chunk_size:
+                yield buf, buf_start, buf_start + len(buf)
+                buf = []
+                buf_start = None
         else:
-            clean_host = part.split(":", 1)[0] if ":" in part else part
-            hosts.append(clean_host)
-    return list(dict.fromkeys(hosts))
+            ip_cls = ipaddress.IPv4Address if obj.version == 4 else ipaddress.IPv6Address
+            while local_idx < count:
+                if buf_start is None:
+                    buf_start = global_cursor + local_idx
+                take = min(chunk_size - len(buf), count - local_idx)
+                for off in range(local_idx, local_idx + take):
+                    buf.append(str(ip_cls(base_int + off)))
+                local_idx += take
+                if len(buf) >= chunk_size:
+                    yield buf, buf_start, buf_start + len(buf)
+                    buf = []
+                    buf_start = None
+            global_cursor = seg_end
+
+    if buf:
+        yield buf, buf_start, buf_start + len(buf)
+
+
+def parse_all_hosts_from_cidr(cidr_str, max_limit=None):
+    """Materialize hosts from a CIDR/target string (unbounded if max_limit is None)."""
+    hosts = []
+    seen = set()
+    for chunk, _, _ in iter_cidr_host_chunks(cidr_str, chunk_size=256, start_offset=0):
+        for h in chunk:
+            if h not in seen:
+                seen.add(h)
+                hosts.append(h)
+                if max_limit is not None and len(hosts) >= max_limit:
+                    return hosts
+    return hosts
+
 
 def parse_targets_from_cidr(cidr_str, max_hosts=64):
     return parse_all_hosts_from_cidr(cidr_str, max_hosts)
@@ -5839,166 +5933,220 @@ def execute_scan_task(task, is_resumed=False):
     if task.get("passive_sniffing"):
         execute_passive_daemon_task(task, is_resumed)
         return
-    progress = task.setdefault("progress", {})
-    pending_hosts = progress.get("pending_hosts")
 
-    if is_resumed and pending_hosts and len(pending_hosts) > 0:
-        # Resuming paused task from where it left off
-        target_hosts = list(pending_hosts)
-        total_hosts = progress.get("total_hosts", len(target_hosts))
-        total_found = progress.get("open_found", 0)
+    progress = task.setdefault("progress", {})
+    chunk_size = 256
+    started_monotonic = time.time()
+    try:
+        max_duration_min = max(0, int(task.get("max_duration_minutes") or 0))
+    except Exception:
+        max_duration_min = 0
+    deadline_ts = (started_monotonic + max_duration_min * 60.0) if max_duration_min > 0 else None
+
+    # Refresh Network Topology CIDR if bound to a topology segment (only on fresh runs)
+    if not is_resumed and task.get("target_source") == "topology" and task.get("topology_id"):
+        live_seg = next((s for s in NETWORK_TOPOLOGY if str(s.get("id", "")) == str(task.get("topology_id"))), None)
+        if live_seg and live_seg.get("cidr"):
+            task["cidr"] = str(live_seg["cidr"]).strip()
+            task["topology_name"] = str(live_seg.get("name") or task.get("topology_name") or live_seg.get("id"))
+
+    cidr_str = str(task.get("cidr", "")).strip()
+    is_subnet = any("/" in part for part in cidr_str.replace(";", ",").split(","))
+    ports_list = parse_ports_input(task.get("ports", "443, 8443"))
+
+    can_resume = bool(
+        is_resumed
+        and (
+            int(progress.get("scanned_offset", 0) or 0) > 0
+            or (isinstance(progress.get("pending_hosts"), list) and len(progress["pending_hosts"]) > 0)
+        )
+    )
+
+    if can_resume:
+        total_candidates = int(progress.get("total_candidates") or estimate_cidr_host_count(cidr_str))
+        scanned_offset = int(progress.get("scanned_offset", 0) or 0)
+        pending_chunk_hosts = list(progress.get("pending_hosts") or [])
+        total_found = int(progress.get("open_found", 0) or 0)
+        alive_total = int(progress.get("alive_hosts_found", 0) or 0)
         task["status"] = "RUNNING"
         progress["is_running"] = True
         progress["is_paused"] = False
     else:
-        # Starting a clean task from scratch (begins with live feedback)
+        total_candidates = estimate_cidr_host_count(cidr_str)
+        scanned_offset = 0
+        pending_chunk_hosts = []
+        total_found = 0
+        alive_total = 0
+        now = datetime.now(timezone.utc)
+        task["last_run"] = now.strftime("%Y-%m-%d %H:%M:%S UTC")
         task["status"] = "RUNNING"
         progress["is_running"] = True
         progress["is_paused"] = False
-        progress["percent"] = 3
+        progress["percent"] = 1
         progress["open_found"] = 0
+        progress["alive_hosts_found"] = 0
         progress["completed_targets"] = []
-        progress["current_host"] = "Network Discovery"
+        progress["current_host"] = "Streaming Discovery"
         progress["current_port"] = "-"
-        task["status_msg"] = "Performing network discovery (searching for active hosts...)"
+        progress["total_candidates"] = total_candidates
+        progress["total_hosts"] = total_candidates
+        progress["total_targets"] = total_candidates
+        progress["scanned_offset"] = 0
+        progress["pending_hosts"] = []
+        progress["total_chunks"] = max(1, (total_candidates + chunk_size - 1) // chunk_size) if total_candidates else 0
+        progress["current_chunk"] = 0
+        task["status_msg"] = f"Initializing streaming scan ({total_candidates:,} candidate IPs across {progress['total_chunks']:,} chunk(s))..."
 
-        now = datetime.now(timezone.utc)
-        task["last_run"] = now.strftime("%Y-%m-%d %H:%M:%S UTC")
-        # If bound to a Network Topology segment, refresh its latest CIDR if still present
-        if task.get("target_source") == "topology" and task.get("topology_id"):
-            live_seg = next((s for s in NETWORK_TOPOLOGY if str(s.get("id", "")) == str(task.get("topology_id"))), None)
-            if live_seg and live_seg.get("cidr"):
-                task["cidr"] = str(live_seg["cidr"]).strip()
-                task["topology_name"] = str(live_seg.get("name") or task.get("topology_name") or live_seg.get("id"))
-        cidr_str = task.get("cidr", "").strip()
-
-        all_candidates = parse_all_hosts_from_cidr(cidr_str)
-        if any("/" in part for part in cidr_str.split(",")):
-            # If a subnet was provided, quickly sweep for active hosts first
-            target_hosts = discover_alive_hosts(all_candidates)
-        else:
-            target_hosts = all_candidates
-
-        if not target_hosts:
-            target_hosts = all_candidates[:1] if all_candidates else []
-
-        total_hosts = len(target_hosts)
-        total_found = 0
-        progress["total_hosts"] = total_hosts
-        progress["total_targets"] = total_hosts
-        progress["pending_hosts"] = list(target_hosts)
-
-    if not target_hosts:
+    if total_candidates <= 0:
         task["status"] = "COMPLETED" if task.get("interval_minutes") == -1 else "ACTIVE"
-        task["status_msg"] = "Completed (No active hosts found to scan on the network)"
+        task["status_msg"] = "Completed (No valid target hosts found)"
         progress["is_running"] = False
         progress["is_paused"] = False
         progress["percent"] = 100
         progress["pending_hosts"] = []
         finish_task_schedule(task)
+        save_scheduled_tasks(SCHEDULED_TASKS)
         return
 
-    ports_list = parse_ports_input(task.get("ports", "443, 8443"))
-    remaining_hosts = list(target_hosts)
+    total_chunks = max(1, (total_candidates + chunk_size - 1) // chunk_size)
+    progress["total_chunks"] = total_chunks
 
-    while remaining_hosts:
-        # If user clicked stop, abort the task completely
+    def _handle_interrupt(cur_offset, rem_hosts, cur_host="-", cur_port="-"):
         if task.get("status") == "STOPPED":
             progress["is_running"] = False
             progress["is_paused"] = False
             progress["pending_hosts"] = []
+            progress["scanned_offset"] = 0
             progress["current_host"] = "-"
             progress["current_port"] = "-"
             task["status_msg"] = "Scan completely stopped by user"
-            return
-
-        # If user clicked pause, suspend execution
+            save_scheduled_tasks(SCHEDULED_TASKS)
+            return True
         if task.get("status") == "PAUSED":
             progress["is_running"] = False
             progress["is_paused"] = True
-            progress["pending_hosts"] = list(remaining_hosts)
-            pct = progress.get("percent", 0)
-            cur_h = progress.get("current_host", "-")
-            task["status_msg"] = f"Paused ({pct}% - Stopped at: {cur_h})"
+            progress["scanned_offset"] = cur_offset
+            progress["pending_hosts"] = list(rem_hosts)
+            pct_now = progress.get("percent", 0)
+            task["status_msg"] = f"Paused ({pct_now}% - {cur_offset:,}/{total_candidates:,} IPs, at {cur_host})"
+            save_scheduled_tasks(SCHEDULED_TASKS)
+            return True
+        if deadline_ts is not None and time.time() >= deadline_ts:
+            task["status"] = "TIMEOUT"
+            task["last_results_count"] = total_found
+            progress["is_running"] = False
+            progress["is_paused"] = True
+            progress["scanned_offset"] = cur_offset
+            progress["pending_hosts"] = list(rem_hosts)
+            pct_now = progress.get("percent", 0)
+            task["status_msg"] = (
+                f"Timed out after {max_duration_min} min ({pct_now}% - "
+                f"{cur_offset:,}/{total_candidates:,} IPs scanned, {total_found} open services; press ▶ to resume)"
+            )
+            save_scheduled_tasks(SCHEDULED_TASKS)
+            return True
+        return False
+
+    def _scan_host_list(host_list, chunk_end_off, chunk_idx):
+        nonlocal total_found
+        remaining = list(host_list)
+        while remaining:
+            if _handle_interrupt(chunk_end_off, remaining, progress.get("current_host", "-"), progress.get("current_port", "-")):
+                return False
+
+            h = remaining.pop(0)
+            progress["pending_hosts"] = list(remaining)
+            progress["current_host"] = h
+            progress["current_port"] = f"1-{len(ports_list)}"
+            pct = min(99, max(1, int((chunk_end_off / max(1, total_candidates)) * 100)))
+            progress["percent"] = pct
+            task["status_msg"] = (
+                f"Chunk {chunk_idx:,}/{total_chunks:,} • Probing {h} "
+                f"({chunk_end_off:,}/{total_candidates:,} IPs • {pct}%)"
+            )
+
+            open_ports = fast_detect_open_ports(h, ports_list, max_workers=200, timeout=0.10)
+            for p in open_ports:
+                if _handle_interrupt(chunk_end_off, [h] + remaining, h, p):
+                    return False
+
+                progress["current_port"] = p
+                try:
+                    res = PQCNetworkScanner.scan_target(f"{h}:{p}", timeout=2.5)
+                    total_found += 1
+                    progress["open_found"] = total_found
+                    progress.setdefault("completed_targets", []).insert(0, {
+                        "target": f"{h}:{p}",
+                        "service": res.get("predicted_service", "Open Service"),
+                        "status": res.get("classification_label", "Scanned"),
+                        "severity": res.get("severity_label", "Unknown"),
+                        "time": datetime.now(timezone.utc).strftime("%H:%M:%S")
+                    })
+                    if len(progress["completed_targets"]) > 50:
+                        progress["completed_targets"] = progress["completed_targets"][:50]
+                    task["status_msg"] = f"Finding: {h}:{p} ({res.get('predicted_service', 'Open Service')})"
+                except Exception:
+                    pass
+            time.sleep(0.02)
+        return True
+
+    # 1) Finish any remaining active hosts from the previously paused/timed-out chunk
+    if pending_chunk_hosts:
+        cur_chunk_idx = max(1, (scanned_offset + chunk_size - 1) // chunk_size)
+        if not _scan_host_list(pending_chunk_hosts, scanned_offset, cur_chunk_idx):
             return
 
-        h = remaining_hosts.pop(0)
-        progress["pending_hosts"] = list(remaining_hosts)
-        h_done = total_hosts - len(remaining_hosts)
-        progress["current_index"] = h_done
-
-        pct = max(5, round((h_done / total_hosts) * 100))
+    # 2) Stream remaining CIDR blocks in /24 (256-IP) chunks with O(1) RAM
+    for chunk_hosts, chunk_start, chunk_end in iter_cidr_host_chunks(cidr_str, chunk_size=chunk_size, start_offset=scanned_offset):
+        chunk_idx = (chunk_start // chunk_size) + 1
+        progress["current_chunk"] = chunk_idx
+        progress["current_index"] = chunk_start
+        pct = min(99, max(1, int((chunk_start / max(1, total_candidates)) * 100)))
         progress["percent"] = pct
-        progress["current_host"] = h
-        progress["current_port"] = f"1-{len(ports_list)}"
-        task["status_msg"] = f"Scanning: probing ports on {h} ({h_done}/{total_hosts} hosts - {pct}%)"
+        progress["current_host"] = f"{chunk_hosts[0]}..{chunk_hosts[-1]}" if len(chunk_hosts) > 1 else chunk_hosts[0]
+        progress["current_port"] = "Discovery"
+        task["status_msg"] = (
+            f"Chunk {chunk_idx:,}/{total_chunks:,} • Sweeping {chunk_hosts[0]}"
+            f"{'..' + chunk_hosts[-1] if len(chunk_hosts) > 1 else ''} "
+            f"({chunk_start:,}/{total_candidates:,} IPs • {pct}%)"
+        )
 
-        # Scan active host ports with high parallelism
-        open_ports = fast_detect_open_ports(h, ports_list, max_workers=200, timeout=0.10)
+        if _handle_interrupt(chunk_start, [], progress["current_host"], "Discovery"):
+            return
 
-        for p in open_ports:
-            if task.get("status") == "STOPPED":
-                progress["is_running"] = False
-                progress["is_paused"] = False
-                progress["pending_hosts"] = []
-                task["status_msg"] = "Scan completely stopped by user"
+        if is_subnet and len(chunk_hosts) > 1:
+            alive_in_chunk = discover_alive_hosts(
+                chunk_hosts,
+                max_workers=128,
+                timeout=0.07,
+                probe_ports=ports_list,
+                use_icmp=(total_candidates <= 256),
+            )
+        else:
+            alive_in_chunk = list(chunk_hosts)
+
+        alive_total += len(alive_in_chunk)
+        progress["alive_hosts_found"] = alive_total
+        progress["scanned_offset"] = chunk_end
+
+        if alive_in_chunk:
+            if not _scan_host_list(alive_in_chunk, chunk_end, chunk_idx):
                 return
-            if task.get("status") == "PAUSED":
-                progress["is_running"] = False
-                progress["is_paused"] = True
-                progress["pending_hosts"] = [h] + list(remaining_hosts)
-                task["status_msg"] = f"Paused ({pct}% - Stopped at: {h}:{p})"
-                return
 
-            progress["current_port"] = p
-            try:
-                if task.get("passive_sniffing"):
-                    # Wireshark-Style Passive Listening Mode
-                    topo_m = match_ip_to_topology(h)
-                    if topo_m:
-                        res = PassiveNetworkSniffer.process_captured_packet(
-                            src_ip="10.0.0.55",
-                            dst_ip=h,
-                            port=p,
-                            protocol="TLSv1.3",
-                            cipher_name="TLS_AES_256_GCM_SHA384",
-                            kex_status="PQC Hybrid (X25519MLKEM768)"
-                        )
-                    else:
-                        res = PassiveNetworkSniffer.process_captured_packet(
-                            src_ip="10.0.0.55",
-                            dst_ip=h,
-                            port=p,
-                            protocol="TLSv1.2",
-                            cipher_name="TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
-                            kex_status="Classical ECDHE"
-                        )
-                else:
-                    res = PQCNetworkScanner.scan_target(f"{h}:{p}", timeout=2.5)
-                total_found += 1
-                progress["open_found"] = total_found
-                progress.setdefault("completed_targets", []).insert(0, {
-                    "target": f"{h}:{p}",
-                    "service": res.get("predicted_service", "Open Service"),
-                    "status": res.get("classification_label", "Scanned"),
-                    "severity": res.get("severity_label", "Unknown"),
-                    "time": datetime.now(timezone.utc).strftime("%H:%M:%S")
-                })
-                if len(progress["completed_targets"]) > 50:
-                    progress["completed_targets"] = progress["completed_targets"][:50]
-                task["status_msg"] = f"Finding: {h}:{p} ({res.get('predicted_service', 'Open Service')})"
-            except Exception:
-                pass
-
-        time.sleep(0.04)
+        # Persist checkpoint periodically on very large networks
+        if chunk_idx % 16 == 0:
+            save_scheduled_tasks(SCHEDULED_TASKS)
 
     task["last_results_count"] = total_found
-    task["status_msg"] = f"Completed ({total_found} open services detected)"
+    task["status_msg"] = f"Completed ({total_found} open services detected across {total_candidates:,} candidate IPs)"
     progress["is_running"] = False
     progress["is_paused"] = False
     progress["percent"] = 100
+    progress["scanned_offset"] = 0
     progress["pending_hosts"] = []
+    progress["current_index"] = total_candidates
     finish_task_schedule(task)
+    save_scheduled_tasks(SCHEDULED_TASKS)
 
 def scheduler_worker():
     while True:
@@ -8568,11 +8716,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         </div>
                         <div class="form-group" id="taskCidrGroup">
                             <label>IP Block / CIDR / Targets</label>
-                            <input type="text" id="taskCidr" class="scan-input" placeholder="e.g., 192.0.2.0/28 or 192.0.2.10" required>
+                            <input type="text" id="taskCidr" class="scan-input" placeholder="e.g., 192.0.2.0/28 or 10.0.0.0/16" oninput="updateTaskCidrBanner(false)" required>
                         </div>
                         <div class="form-group" id="taskTopologyGroup" style="display: none;">
                             <label>Network Topology Segment</label>
-                            <select id="taskTopologySelect" class="task-select" disabled>
+                            <select id="taskTopologySelect" class="task-select" onchange="updateTaskCidrBanner(false)" disabled>
                                 <option value="">-- Select a Network Topology Segment --</option>
                             </select>
                             <div id="taskTopologyEmptyNote" style="display: none; margin-top: 5px; font-size: 11px; color: #ff9f0a;">
@@ -8608,6 +8756,18 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             <button type="submit" class="btn-scan" style="width: 100%;">
                                 <span id="taskSubmitBtnText">&#10133; Schedule Task</span>
                             </button>
+                        </div>
+                    </div>
+
+                    <!-- Streaming CIDR Scope Estimator & Optional Task Timeout Row -->
+                    <div style="margin-top: 12px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 10px 14px; background: rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius: 8px;">
+                        <div id="taskCidrEstimateBanner" style="font-size: 12px; color: var(--text-secondary); flex: 1; min-width: 240px;">
+                            Streaming /24 chunked scanner active (no 512-host cutoff; supports /22, /16, and /8 networks with O(1) memory).
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <label for="taskMaxDuration" style="font-size: 11.5px; color: var(--text-secondary); font-weight: 600; white-space: nowrap;">Max Task Timeout (min):</label>
+                            <input type="number" id="taskMaxDuration" min="0" max="10080" value="0" title="0 = No Limit. Automatically pauses with resumable checkpoint when exceeded." style="width: 86px; padding: 6px 8px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 6px; color: #fff; font-size: 12px; font-family: monospace;">
+                            <span style="font-size: 11px; color: var(--text-muted);">(0 = unlimited)</span>
                         </div>
                     </div>
 
@@ -10142,22 +10302,29 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         </label>
                     </div>
                 </div>
-                <div class="form-group" id="editTaskCidrGroup" style="margin-bottom: 14px;">
+                <div class="form-group" id="editTaskCidrGroup" style="margin-bottom: 10px;">
                     <label>IP Block / CIDR / Targets</label>
-                    <input type="text" id="editTaskCidr" class="scan-input" required>
+                    <input type="text" id="editTaskCidr" class="scan-input" oninput="updateTaskCidrBanner(true)" required>
                 </div>
-                <div class="form-group" id="editTaskTopologyGroup" style="display: none; margin-bottom: 14px;">
+                <div class="form-group" id="editTaskTopologyGroup" style="display: none; margin-bottom: 10px;">
                     <label>Network Topology Segment</label>
-                    <select id="editTaskTopologySelect" class="task-select" disabled>
+                    <select id="editTaskTopologySelect" class="task-select" onchange="updateTaskCidrBanner(true)" disabled>
                         <option value="">-- Select a Network Topology Segment --</option>
                     </select>
                     <div id="editTaskTopologyEmptyNote" style="display: none; margin-top: 5px; font-size: 11px; color: #ff9f0a;">
                         No Network Topology segments configured yet. Add one under Settings &gt; Network Topology.
                     </div>
                 </div>
-                <div class="form-group" style="margin-bottom: 14px;">
-                    <label>Ports to Scan (e.g., 1:65000 or 80, 443, 8443)</label>
-                    <input type="text" id="editTaskPorts" class="scan-input" required>
+                <div id="editTaskCidrEstimateBanner" style="display: none; margin-bottom: 14px; padding: 8px 12px; border-radius: 7px; font-size: 11.5px; line-height: 1.4;"></div>
+                <div style="display: grid; grid-template-columns: 1.4fr 0.8fr; gap: 12px; margin-bottom: 14px;">
+                    <div class="form-group" style="margin-bottom: 0;">
+                        <label>Ports to Scan (e.g., 1:65000 or 80, 443, 8443)</label>
+                        <input type="text" id="editTaskPorts" class="scan-input" required>
+                    </div>
+                    <div class="form-group" style="margin-bottom: 0;">
+                        <label>Max Timeout (min, 0 = none)</label>
+                        <input type="number" id="editTaskMaxDuration" class="scan-input" min="0" max="10080" value="0">
+                    </div>
                 </div>
                 <div id="editTaskSchedGrid" style="display: grid; grid-template-columns: 1fr 140px; gap: 12px; margin-bottom: 24px;">
                     <div class="form-group" id="editTaskIntervalGroup">
@@ -11507,6 +11674,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             currentTasks.forEach(task => {
                 const isRunning = (task.status === 'RUNNING');
                 const isPaused = (task.status === 'PAUSED');
+                const isTimedOut = (task.status === 'TIMEOUT');
                 const isCompleted = (task.status === 'COMPLETED');
                 const isStopped = (task.status === 'STOPPED');
                 const isPassive = !!task.passive_sniffing;
@@ -11535,6 +11703,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     } else if (isPaused) {
                         pillStyle = 'pill-legacy';
                         statusBadgeText = '&#9208; Paused';
+                    } else if (isTimedOut) {
+                        pillStyle = 'pill-legacy';
+                        statusBadgeText = '&#9201; Timed Out';
                     } else if (task.status === 'STOPPED') {
                         pillStyle = 'pill-stopped';
                         statusBadgeText = '&#9632; Stopped';
@@ -11552,7 +11723,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     }
                 }
 
-                // Live Progress Bar (Only While Running or Paused)
+                // Live Progress Bar (Only While Running, Paused, or Timed Out)
                 const pct = (task.progress && typeof task.progress.percent === 'number') ? task.progress.percent : 0;
                 let liveProgressBar = '';
                 if (isPassive) {
@@ -11570,15 +11741,17 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             </div>
                         `;
                     }
-                } else if (isRunning || isPaused) {
+                } else if (isRunning || isPaused || isTimedOut) {
+                    const barColor = (isPaused || isTimedOut) ? '#ff9f0a' : 'var(--accent-cyan)';
+                    const barLbl = isTimedOut ? 'Timed Out' : (isPaused ? 'Paused' : 'Progress');
                     liveProgressBar = `
                         <div style="margin-top: 5px; width: 100%; max-width: 140px;">
-                            <div style="display: flex; justify-content: space-between; font-size: 10px; color: ${isPaused ? '#ff9f0a' : 'var(--accent-cyan)'}; font-weight: 600; margin-bottom: 2px;">
-                                <span>${isPaused ? 'Paused' : 'Progress'}</span>
+                            <div style="display: flex; justify-content: space-between; font-size: 10px; color: ${barColor}; font-weight: 600; margin-bottom: 2px;">
+                                <span>${barLbl}</span>
                                 <span>${pct}%</span>
                             </div>
                             <div style="width: 100%; background: rgba(255,255,255,0.12); border-radius: 4px; height: 5px; overflow: hidden;">
-                                <div style="width: ${pct}%; background: ${isPaused ? '#ff9f0a' : 'var(--accent-cyan)'}; height: 100%; transition: width 0.3s ease;"></div>
+                                <div style="width: ${pct}%; background: ${barColor}; height: 100%; transition: width 0.3s ease;"></div>
                             </div>
                         </div>
                     `;
@@ -11586,9 +11759,12 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
                 // Schedule & Start Time Format
                 const startTimeStr = task.start_time ? ` (At ${task.start_time})` : '';
+                const timeoutBadge = (task.max_duration_minutes && task.max_duration_minutes > 0 && !isPassive)
+                    ? `<div style="margin-top:2px; font-size:10px; color:var(--text-muted);">&#9201; Max ${task.max_duration_minutes} min</div>`
+                    : '';
                 const scheduleDisplay = isPassive
                     ? `<span style="color:#bf5af2; font-weight:600;">&#129416; Continuous Sniffing (On/Off)</span>`
-                    : `${escapeHtml(task.interval_label)}${task.interval_minutes >= 60 ? startTimeStr : ''}`;
+                    : `${escapeHtml(task.interval_label)}${task.interval_minutes >= 60 ? startTimeStr : ''}${timeoutBadge}`;
 
                 // Next Run / Service Status
                 let nextRunDisplay = escapeHtml(task.next_run || '-');
@@ -11606,7 +11782,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 // Run (▶)
                 const runTitle = isPassive
                     ? (isRunning ? 'Sniffing in progress...' : (isPaused ? 'Resume Sniffing (On)' : 'Start Sniffing (On)'))
-                    : (isRunning ? 'Scan in progress...' : (isPaused ? 'Resume Scan' : 'Run Now'));
+                    : (isRunning ? 'Scan in progress...' : ((isPaused || isTimedOut) ? 'Resume Scan from Checkpoint' : 'Run Now'));
                 const runDisabled = isRunning ? 'disabled' : '';
                 const runClass = `btn-task-action btn-run ${isRunning ? 'btn-disabled is-running' : ''}`;
 
@@ -11618,7 +11794,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     : (isRunning ? 'Pause Task' : (isPaused ? 'Task is already paused' : 'Task is not currently running'));
 
                 // Stop (■)
-                const canStop = isRunning || isPaused;
+                const canStop = isRunning || isPaused || isTimedOut;
                 const stopDisabled = (!canStop) ? 'disabled' : '';
                 const stopClass = `btn-task-action btn-stop ${(!canStop) ? 'btn-disabled' : ''}`;
                 const stopTitle = isPassive
@@ -11725,6 +11901,81 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             }
         }
 
+        function estimateCidrHostsJS(cidrStr) {
+            if (!cidrStr || !cidrStr.trim()) return 0;
+            let total = 0;
+            const parts = cidrStr.replace(/;/g, ',').split(',').map(s => s.trim()).filter(Boolean);
+            for (const part of parts) {
+                const m = part.match(/^([0-9]{1,3}[.]){3}[0-9]{1,3}[/]([0-9]{1,2})$/);
+                if (m) {
+                    const pfx = parseInt(m[2], 10);
+                    if (pfx >= 0 && pfx <= 32) {
+                        const addrs = Math.pow(2, 32 - pfx);
+                        total += (pfx < 31 && addrs > 2) ? (addrs - 2) : addrs;
+                        continue;
+                    }
+                }
+                total += 1;
+            }
+            return total;
+        }
+
+        function updateTaskCidrBanner(isEdit) {
+            const banner = document.getElementById(isEdit ? 'editTaskCidrEstimateBanner' : 'taskCidrEstimateBanner');
+            if (!banner) return;
+            const isTopo = isEdit
+                ? (document.getElementById('editTaskSourceTopology') && document.getElementById('editTaskSourceTopology').checked)
+                : (document.getElementById('taskSourceTopology') && document.getElementById('taskSourceTopology').checked);
+
+            let cidrStr = '';
+            if (isTopo) {
+                const sel = document.getElementById(isEdit ? 'editTaskTopologySelect' : 'taskTopologySelect');
+                const segId = sel ? sel.value : '';
+                const seg = currentTopology.find(s => String(s.id) === String(segId));
+                cidrStr = seg ? (seg.cidr || '') : '';
+            } else {
+                const inp = document.getElementById(isEdit ? 'editTaskCidr' : 'taskCidr');
+                cidrStr = inp ? inp.value.trim() : '';
+            }
+
+            if (!cidrStr) {
+                if (isEdit) {
+                    banner.style.display = 'none';
+                } else {
+                    banner.style.color = 'var(--text-secondary)';
+                    banner.innerHTML = 'Streaming /24 chunked scanner active (no 512-host cutoff; supports /22, /16, and /8 networks with O(1) memory).';
+                }
+                return;
+            }
+
+            const hosts = estimateCidrHostsJS(cidrStr);
+            const chunks = Math.max(1, Math.ceil(hosts / 256));
+            if (isEdit) banner.style.display = 'block';
+
+            if (hosts > 65536) {
+                banner.style.color = '#ff9f0a';
+                if (isEdit) {
+                    banner.style.background = 'rgba(255, 159, 10, 0.1)';
+                    banner.style.border = '1px solid rgba(255, 159, 10, 0.35)';
+                }
+                banner.innerHTML = `<strong>&#9888; Very Large Network (${hosts.toLocaleString()} hosts &bull; ${chunks.toLocaleString()} streaming /24 chunks):</strong> Memory-safe streaming is enabled (no 512-host cutoff), but scanning an entire /8–/15 block takes substantial time. Set a <strong>Max Task Timeout</strong> or target active /24–/16 subnets.`;
+            } else if (hosts > 1024) {
+                banner.style.color = '#ffd60a';
+                if (isEdit) {
+                    banner.style.background = 'rgba(255, 214, 10, 0.08)';
+                    banner.style.border = '1px solid rgba(255, 214, 10, 0.3)';
+                }
+                banner.innerHTML = `<strong>&#9888; Large Network (${hosts.toLocaleString()} hosts &bull; ${chunks.toLocaleString()} streaming /24 chunks):</strong> Full streaming coverage with O(1) memory and resumable checkpoints. Consider setting a Max Task Timeout if needed.`;
+            } else {
+                banner.style.color = 'var(--accent-cyan)';
+                if (isEdit) {
+                    banner.style.background = 'rgba(0, 229, 255, 0.06)';
+                    banner.style.border = '1px solid rgba(0, 229, 255, 0.25)';
+                }
+                banner.innerHTML = `<strong>Scope Estimate:</strong> ${hosts.toLocaleString()} target host${hosts === 1 ? '' : 's'} (${chunks} streaming chunk${chunks === 1 ? '' : 's'}).`;
+            }
+        }
+
         function onTaskTargetSourceChange(mode) {
             const resolved = (mode === 'topology') ? 'topology' : 'manual';
             const rMan = document.getElementById('taskSourceManual');
@@ -11754,6 +12005,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 if (cidrGrp) cidrGrp.style.display = 'block';
                 if (cidrInp) { cidrInp.disabled = false; cidrInp.required = true; }
             }
+            updateTaskCidrBanner(false);
         }
 
         function onEditTaskTargetSourceChange(mode) {
@@ -11784,6 +12036,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 if (cidrGrp) cidrGrp.style.display = 'block';
                 if (cidrInp) { cidrInp.disabled = false; cidrInp.required = true; }
             }
+            updateTaskCidrBanner(true);
         }
 
         async function handleCreateTask(e) {
@@ -11794,6 +12047,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const cidr = isTopologyMode ? '' : document.getElementById('taskCidr').value.trim();
             const topologyId = isTopologyMode ? (document.getElementById('taskTopologySelect').value || '').trim() : '';
             const ports = document.getElementById('taskPorts').value.trim();
+            const maxDurationEl = document.getElementById('taskMaxDuration');
+            const maxDurationMinutes = maxDurationEl ? (parseInt(maxDurationEl.value, 10) || 0) : 0;
             const passiveSniffing = document.getElementById('taskPassiveSniffing') ? document.getElementById('taskPassiveSniffing').checked : false;
 
             if (targetSource === 'topology' && !topologyId) {
@@ -11822,7 +12077,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     ports,
                     interval_minutes: interval,
                     start_time: startTime,
-                    passive_sniffing: passiveSniffing
+                    passive_sniffing: passiveSniffing,
+                    max_duration_minutes: Math.max(0, maxDurationMinutes)
                 };
                 if (targetSource === 'topology') {
                     payload.topology_id = topologyId;
@@ -11844,6 +12100,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 document.getElementById('taskCidr').value = '';
                 const topoSel = document.getElementById('taskTopologySelect');
                 if (topoSel) topoSel.value = '';
+                updateTaskCidrBanner(false);
                 await fetchTasks();
                 showToast(passiveSniffing ? 'Passive sniffing task created (On/Off mode).' : 'Scan task saved successfully.', 'success');
             } catch (err) {
@@ -11859,7 +12116,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 return;
             }
 
-            const wasPaused = (task.status === 'PAUSED');
+            const wasPaused = (task.status === 'PAUSED' || task.status === 'TIMEOUT');
 
             // INSTANT LOCAL VISUAL UPDATE (Zero latency)
             task.status = 'RUNNING';
@@ -11937,8 +12194,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         async function stopTask(id) {
             const task = currentTasks.find(t => t.id === id);
             if (!task) return;
-            if (task.status !== 'RUNNING' && task.status !== 'PAUSED') {
-                showToast(task.passive_sniffing ? 'Sniffing service is not currently active.' : 'Only a running or paused task can be stopped.', 'warning');
+            if (task.status !== 'RUNNING' && task.status !== 'PAUSED' && task.status !== 'TIMEOUT') {
+                showToast(task.passive_sniffing ? 'Sniffing service is not currently active.' : 'Only a running, paused, or timed-out task can be stopped.', 'warning');
                 return;
             }
 
@@ -11992,6 +12249,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             document.getElementById('editTaskId').value = task.id;
             document.getElementById('editTaskName').value = task.name;
             document.getElementById('editTaskPorts').value = task.ports;
+            const editMaxDur = document.getElementById('editTaskMaxDuration');
+            if (editMaxDur) editMaxDur.value = task.max_duration_minutes || 0;
             document.getElementById('editTaskInterval').value = (task.interval_minutes === -2) ? '-1' : task.interval_minutes;
             document.getElementById('editTaskStartTime').value = (task.start_time && task.start_time !== '-') ? task.start_time : '03:00';
 
@@ -12025,6 +12284,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const cidr = isTopologyMode ? '' : document.getElementById('editTaskCidr').value.trim();
             const topologyId = isTopologyMode ? (document.getElementById('editTaskTopologySelect').value || '').trim() : '';
             const ports = document.getElementById('editTaskPorts').value.trim();
+            const editMaxDurEl = document.getElementById('editTaskMaxDuration');
+            const maxDurationMinutes = editMaxDurEl ? (parseInt(editMaxDurEl.value, 10) || 0) : 0;
             const passiveSniffing = document.getElementById('editTaskPassiveSniffing') ? document.getElementById('editTaskPassiveSniffing').checked : false;
 
             if (targetSource === 'topology' && !topologyId) {
@@ -12054,7 +12315,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     ports,
                     interval_minutes: interval,
                     start_time: startTime,
-                    passive_sniffing: passiveSniffing
+                    passive_sniffing: passiveSniffing,
+                    max_duration_minutes: Math.max(0, maxDurationMinutes)
                 };
                 if (targetSource === 'topology') {
                     payload.topology_id = topologyId;
@@ -17433,6 +17695,10 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 topology_name = resolved_target["topology_name"]
                 ports = str(payload.get("ports", "443, 8443")).strip() or "443, 8443"
                 passive_sniffing = bool(payload.get("passive_sniffing", False))
+                try:
+                    max_duration_minutes = max(0, min(10080, int(payload.get("max_duration_minutes", 0) or 0)))
+                except Exception:
+                    max_duration_minutes = 0
                 interval_raw = payload.get("interval_minutes", payload.get("interval", 15))
                 start_time = str(payload.get("start_time", "03:00")).strip()
                 if not start_time:
@@ -17483,6 +17749,8 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                     "status": "STOPPED" if passive_sniffing else "ACTIVE",
                     "status_msg": "Off (Press ▶ to start sniffing)" if passive_sniffing else ("Manual (Ready to Scan)" if interval == -1 else "Scheduled"),
                     "passive_sniffing": passive_sniffing,
+                    "max_duration_minutes": max_duration_minutes,
+                    "estimated_hosts": estimate_cidr_host_count(cidr),
                     "last_run": None,
                     "next_run": next_run_str,
                     "next_run_ts": next_run_ts,
@@ -17538,7 +17806,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                     self.wfile.write(res)
                     return
 
-                is_resumed = (task.get("status") == "PAUSED")
+                is_resumed = (task.get("status") in ("PAUSED", "TIMEOUT"))
                 # SYNCHRONOUS STATUS UPDATE (So the client immediately sees RUNNING)
                 task["status"] = "RUNNING"
                 prog = task.setdefault("progress", {})
@@ -17616,6 +17884,8 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 prog["is_running"] = False
                 prog["is_paused"] = False
                 prog["pending_targets"] = []
+                prog["pending_hosts"] = []
+                prog["scanned_offset"] = 0
                 prog["current_host"] = "-"
                 prog["current_port"] = "-"
                 if task.get("passive_sniffing"):
@@ -17654,6 +17924,12 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
 
                     task["name"] = str(payload.get("name", task["name"])).strip() or task["name"]
                     task["ports"] = str(payload.get("ports", task["ports"])).strip() or task["ports"]
+                    if "max_duration_minutes" in payload:
+                        try:
+                            task["max_duration_minutes"] = max(0, min(10080, int(payload.get("max_duration_minutes") or 0)))
+                        except Exception:
+                            task["max_duration_minutes"] = 0
+                    task["estimated_hosts"] = estimate_cidr_host_count(task.get("cidr", ""))
 
                     if "passive_sniffing" in payload:
                         task["passive_sniffing"] = bool(payload["passive_sniffing"])
