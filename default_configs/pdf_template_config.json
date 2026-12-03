@@ -1,0 +1,17 @@
+{
+  "report_title": "PANOPTEXT.Q | Post-Quantum Cryptographic Audit Report",
+  "report_subtitle": "Enterprise Post-Quantum Vulnerability & Network Asset Visibility Report",
+  "organization_name": "Kurumsal Siber Savunma ve Denetim Merkezi",
+  "classification_badge": "TLP:AMBER+STRICT | GIZLI / KURUMA OZEL",
+  "primary_color": "#0D5EAF",
+  "custom_logo_b64": "",
+  "custom_logo_width": 0,
+  "custom_logo_height": 0,
+  "show_kpi_summary": true,
+  "show_score_breakdown": true,
+  "show_lb_audit": true,
+  "show_evidence_table": true,
+  "show_ai_assessment": true,
+  "footer_text": "PANOPTEXT.Q | Post-Quantum Cryptographic Audit Report - CONFIDENTIAL",
+  "legal_disclaimer": "Bu denetim raporu NIST FIPS 203/204/205 ve IETF RFC standartları uyarınca hazırlanmıştır. Bulgular denetim anındaki ağ ve kriptografi telemetrisini yansıtır."
+}

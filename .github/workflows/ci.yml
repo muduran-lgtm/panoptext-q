@@ -1,0 +1,45 @@
+name: CI — Secret Scan, Security Tests & Reproducible Build
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan-and-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install system crypto dependencies (libsodium, openssl)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libsodium23 openssl python3-cryptography
+
+      - name: Run Panoptext.Q built-in secret scanner
+        run: python3 scripts/secret_scan.py --all
+
+      - name: Run Gitleaks secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify crypto dependency baseline
+        run: python3 scripts/check_crypto_deps.py --allow-older-openssl
+
+      - name: Run full unit & security hardening test suite
+        run: python3 -m unittest discover -s . -p "test_*.py" -v
+
+      - name: Verify reproducible release build & SBOM/CBOM generation
+        run: |
+          SOURCE_DATE_EPOCH=1767225600 python3 scripts/release_build.py \
+            --version ci-check \
+            --out-dir ./dist \
+            --verify-reproducible

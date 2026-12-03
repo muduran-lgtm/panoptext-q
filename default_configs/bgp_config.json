@@ -1,0 +1,33 @@
+{
+  "enabled": false,
+  "monitored_prefixes": [
+    {
+      "prefix": "198.51.100.0/24",
+      "expected_asn": 64512,
+      "name": "Örnek DMZ & API Ağ Geçidi (RFC 5737)",
+      "max_length": 24,
+      "roa_status": "VALID",
+      "created_at": "2026-01-01 00:00:00 UTC"
+    },
+    {
+      "prefix": "203.0.113.0/24",
+      "expected_asn": 64512,
+      "name": "Örnek Veri Merkezi & VPN (RFC 5737)",
+      "max_length": 24,
+      "roa_status": "VALID",
+      "created_at": "2026-01-01 00:00:00 UTC"
+    },
+    {
+      "prefix": "192.0.2.0/24",
+      "expected_asn": 64520,
+      "name": "Örnek Şube Altyapısı (RFC 5737)",
+      "max_length": 24,
+      "roa_status": "NOT_FOUND",
+      "created_at": "2026-01-01 00:00:00 UTC"
+    }
+  ],
+  "cdn_exemption_enabled": true,
+  "trusted_cdn_asns": [13335, 16509, 20940, 15169, 54113],
+  "dwell_time_seconds": 300,
+  "syslog_forwarding": false
+}

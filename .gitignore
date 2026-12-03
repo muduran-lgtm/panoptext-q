@@ -1,0 +1,72 @@
+# ==============================================================================
+# Panoptext.Q .gitignore - Secrets, Keys, Certificates, Runtime State & Builds
+# ==============================================================================
+
+# Private keys, certificates, PKI / internal CA material (NEVER commit!)
+*.pem
+*.key
+*.crt
+*.cer
+*.csr
+*.crl
+*.srl
+*.p12
+*.pfx
+*.jks
+*.der
+ca/
+certs/
+
+# KMS / HSM vault, KEK material & environment secrets
+/kms_vault.json
+/kms_master.kek
+*.kek
+.env
+.env.*
+!.env.example
+
+# Runtime credentials, sessions, licenses & operational state (root only; clean templates live in default_configs/)
+/users.json
+/sessions.json
+/license.json
+/llm_config.json
+/network_topology.json
+/syslog_config.json
+/pdf_template_config.json
+/scanned_assets.json
+/scheduled_tasks.json
+/bgp_config.json
+/bgp_events.json
+/ct_config.json
+/ct_events.json
+
+# Databases & logs
+*.db
+*.sqlite
+*.sqlite3
+*.log
+logs/
+
+# Release archives & build outputs
+*.tar.gz
+*.tgz
+*.zip
+*.asc
+*.sig
+*.bundle
+dist/
+build/
+*.so
+*.c
+*.egg-info/
+
+# Python & OS artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.coverage
+.DS_Store
+Thumbs.db

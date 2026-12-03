@@ -1,0 +1,56 @@
+name: Signed Release (Reproducible Build + SBOM + CBOM + Cosign)
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libsodium23 openssl python3-cryptography
+
+      - name: Install Sigstore Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Run secret scan and test suite before release
+        run: |
+          python3 scripts/secret_scan.py --all
+          python3 -m unittest discover -s . -p "test_*.py" -v
+
+      - name: Build reproducible release artifacts, SBOM & CBOM
+        env:
+          SOURCE_DATE_EPOCH: "1767225600"
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          COMMIT_EPOCH="$(git log -1 --format=%ct)"
+          SOURCE_DATE_EPOCH="$COMMIT_EPOCH" python3 scripts/release_build.py \
+            --version "$VERSION" \
+            --out-dir ./dist \
+            --verify-reproducible
+
+      - name: Sign release artifacts and SHA256SUMS with Cosign (keyless OIDC)
+        run: |
+          cd dist
+          for f in SHA256SUMS *.tar.gz *.zip *-sbom.cdx.json *-cbom.cdx.json; do
+            [ -f "$f" ] || continue
+            cosign sign-blob --yes --bundle "${f}.bundle" "$f"
+          done
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*
+          generate_release_notes: true

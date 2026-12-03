@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Panoptext.Q Pre-Commit Hook: Secret & Sensitive Data Protection
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+python3 "$REPO_ROOT/scripts/secret_scan.py" --staged --repo "$REPO_ROOT"

@@ -1,0 +1,29 @@
+[
+  {
+    "id": "TOPO-001",
+    "name": "Kurumsal İç Ağ (Örnek RFC 5737)",
+    "cidr": "192.0.2.0/24",
+    "criticality": "Kurumsal İç Ağ (LAN)",
+    "description": "Örnek kullanıcı ve yönetim iş istasyonları segmenti (RFC 5737)",
+    "color": "#00e5ff",
+    "created_at": "2026-01-01 00:00:00 UTC"
+  },
+  {
+    "id": "TOPO-002",
+    "name": "OT Ağı (Operasyonel Teknoloji & SCADA)",
+    "cidr": "198.51.100.0/24",
+    "criticality": "Kritik Altyapı / OT",
+    "description": "Örnek endüstriyel kontrol sistemleri ve SCADA telemetri segmenti (RFC 5737)",
+    "color": "#ff9f0a",
+    "created_at": "2026-01-01 00:00:00 UTC"
+  },
+  {
+    "id": "TOPO-003",
+    "name": "DMZ & Dışa Açık Ağ Geçidi",
+    "cidr": "203.0.113.0/24",
+    "criticality": "Dışa Açık DMZ",
+    "description": "Örnek ters vekil (Reverse Proxy) ve API gateway segmenti (RFC 5737)",
+    "color": "#bf5af2",
+    "created_at": "2026-01-01 00:00:00 UTC"
+  }
+]

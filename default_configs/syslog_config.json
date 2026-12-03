@@ -1,0 +1,9 @@
+{
+  "enabled": false,
+  "servers": [],
+  "protocol": "UDP",
+  "host": "127.0.0.1",
+  "port": 514,
+  "facility": 16,
+  "app_name": "PanoptextQ"
+}

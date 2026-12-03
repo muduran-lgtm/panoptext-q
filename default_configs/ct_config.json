@@ -1,0 +1,29 @@
+{
+  "enabled": false,
+  "monitored_domains": [
+    "example.invalid",
+    "*.example.invalid"
+  ],
+  "authorized_cas": [
+    "DigiCert",
+    "Let's Encrypt",
+    "Google Trust Services",
+    "Sectigo",
+    "Panoptext.Q Internal ML-DSA Root CA"
+  ],
+  "cdn_exemption_enabled": true,
+  "trusted_cdns": [
+    "Cloudflare",
+    "Amazon",
+    "Akamai",
+    "Google Trust Services",
+    "Fastly"
+  ],
+  "risk_score_penalty": 25,
+  "syslog_forwarding": false,
+  "certstream_url": "certstream.calidog.io",
+  "certstream_port": 443,
+  "certstream_path": "/full-stream",
+  "crtsh_fallback_enabled": true,
+  "crtsh_interval_seconds": 300
+}

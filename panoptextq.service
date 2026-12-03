@@ -1,0 +1,28 @@
+[Unit]
+Description=Panoptext.Q Post-Quantum Cryptographic Audit Platform
+After=network.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/panoptextq
+ExecStart=/usr/bin/python3 /opt/panoptextq/server.py
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+Environment=PYTHONUNBUFFERED=1
+Environment=OPENSSL_CONF=/opt/panoptextq/openssl_pqc.cnf
+Environment=PANOPTEXTQ_PORT=8443
+Environment=PANOPTEXTQ_TLS_PROFILE=default
+Environment=PANOPTEXTQ_CERT_SOURCE=self-signed
+Environment=PANOPTEXTQ_KEK_PROVIDER=file
+Environment=PANOPTEXTQ_MTLS_MODE=off
+Environment=PANOPTEXTQ_TOKEN_TTL_SECONDS=3600
+EnvironmentFile=-/etc/panoptextq/panoptextq.env
+NoNewPrivileges=true
+PrivateTmp=true
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
