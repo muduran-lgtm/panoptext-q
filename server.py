@@ -8340,7 +8340,6 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             <div class="scan-box">
                 <div class="scan-header">
                     <h2><span>&#128269;</span> Gerçek Zamanlı Ağ Hedefi Tara (Canlı Soket)</h2>
-                    <span class="status-pill pill-compliant">X25519MLKEM768 Hibrit KEX</span>
                 </div>
 
                 <form class="scan-form" onsubmit="handleScanSubmit(event)">
@@ -9845,10 +9844,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             <div class="scan-box" style="text-align: center; padding: 60px 20px;">
                 <div style="font-size: 48px; color: var(--text-muted); margin-bottom: 16px;">&#9881;</div>
                 <h2 style="font-size: 20px; color: #fff; margin-bottom: 8px;">Genel Parametreler</h2>
-                <p style="color: var(--text-secondary); max-width: 520px; margin: 0 auto 16px; font-size: 13.5px;">
-                    Webhook entegrasyonları, SIEM syslog iletimi ve dış API bağlantıları bu bölümden yapılandırılacaktır.
+                <p style="color: var(--text-secondary); max-width: 520px; margin: 0 auto; font-size: 13.5px;">
+                    Yeni yetenekler, bu geçici ekrana uyarlanacaktır.
                 </p>
-                <span class="status-pill pill-transitional">Geliştirme Aşamasında</span>
             </div>
         </div>
 
