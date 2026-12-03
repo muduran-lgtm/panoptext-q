@@ -1259,6 +1259,55 @@ def load_scheduled_tasks():
             sys.stderr.write(f"Failed to read scheduled tasks file: {e}\n")
     return []
 
+def resolve_task_target_source(payload: dict, topology_list: list = None) -> dict:
+    """
+    Resolves and strictly enforces mutual exclusivity between manual IP Block/CIDR
+    and a Network Topology segment for Scan Task creation and editing.
+    """
+    topo_items = NETWORK_TOPOLOGY if topology_list is None else topology_list
+    raw_source = str(payload.get("target_source") or "").strip().lower()
+    raw_cidr_val = payload.get("cidr") if payload.get("cidr") is not None else payload.get("target", "")
+    raw_cidr = str(raw_cidr_val or "").strip()
+    raw_topo_id = str(payload.get("topology_id") or "").strip()
+
+    if raw_source and raw_source not in ("manual", "topology"):
+        raise ValueError("Invalid target source. Must be 'manual' or 'topology'.")
+
+    if raw_cidr and raw_topo_id:
+        raise ValueError("Manual IP Block / CIDR and Network Topology segment cannot be combined. Please select only one target source.")
+
+    if raw_source == "manual" and raw_topo_id:
+        raise ValueError("Cannot specify a Network Topology segment when Manual IP Block / CIDR mode is selected.")
+    if raw_source == "topology" and raw_cidr:
+        raise ValueError("Cannot specify a manual IP Block / CIDR when Network Topology mode is selected.")
+
+    effective_source = raw_source or ("topology" if raw_topo_id else "manual")
+
+    if effective_source == "topology":
+        if not raw_topo_id:
+            raise ValueError("Please select a Network Topology segment.")
+        seg = next((s for s in topo_items if str(s.get("id", "")) == raw_topo_id), None)
+        if not seg:
+            raise ValueError(f"Selected Network Topology segment ('{raw_topo_id}') was not found.")
+        seg_cidr = str(seg.get("cidr", "")).strip()
+        if not seg_cidr:
+            raise ValueError("Selected Network Topology segment does not have a valid CIDR block.")
+        return {
+            "target_source": "topology",
+            "cidr": seg_cidr,
+            "topology_id": str(seg.get("id")),
+            "topology_name": str(seg.get("name") or seg.get("id")),
+        }
+
+    if not raw_cidr:
+        raise ValueError("Please specify a target IP Block / CIDR.")
+    return {
+        "target_source": "manual",
+        "cidr": raw_cidr,
+        "topology_id": None,
+        "topology_name": None,
+    }
+
 USERS = load_users()
 ACTIVE_SESSIONS = TOKEN_MANAGER._sessions  # sha256:<hex> -> session metadata (never plaintext tokens)
 SCANNED_ASSETS = load_scanned_assets()
@@ -5815,6 +5864,12 @@ def execute_scan_task(task, is_resumed=False):
 
         now = datetime.now(timezone.utc)
         task["last_run"] = now.strftime("%Y-%m-%d %H:%M:%S UTC")
+        # If bound to a Network Topology segment, refresh its latest CIDR if still present
+        if task.get("target_source") == "topology" and task.get("topology_id"):
+            live_seg = next((s for s in NETWORK_TOPOLOGY if str(s.get("id", "")) == str(task.get("topology_id"))), None)
+            if live_seg and live_seg.get("cidr"):
+                task["cidr"] = str(live_seg["cidr"]).strip()
+                task["topology_name"] = str(live_seg.get("name") or task.get("topology_name") or live_seg.get("id"))
         cidr_str = task.get("cidr", "").strip()
 
         all_candidates = parse_all_hosts_from_cidr(cidr_str)
@@ -8486,14 +8541,43 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 </p>
 
                 <form onsubmit="handleCreateTask(event)">
-                    <div class="task-form-grid" style="grid-template-columns: 1.2fr 1fr 1fr 1fr 120px auto;">
+                    <!-- Mutually Exclusive Target Source Switcher -->
+                    <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; padding: 10px 14px; background: rgba(0, 229, 255, 0.04); border: 1px solid rgba(0, 229, 255, 0.2); border-radius: 8px;">
+                        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                            <span style="font-size: 12px; font-weight: 700; color: #fff; text-transform: uppercase; letter-spacing: 0.4px;">Target Source (Choose One):</span>
+                            <div style="display: inline-flex; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 7px; padding: 3px; gap: 4px;">
+                                <label id="lblTaskSourceManual" style="display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 5px; cursor: pointer; font-size: 12px; font-weight: 600; background: rgba(0, 229, 255, 0.16); color: var(--accent-cyan); border: 1px solid rgba(0, 229, 255, 0.4); transition: all 0.15s;">
+                                    <input type="radio" name="taskTargetSource" id="taskSourceManual" value="manual" checked onchange="onTaskTargetSourceChange('manual')" style="accent-color: var(--accent-cyan); margin: 0;">
+                                    <span>Manual IP Block / CIDR</span>
+                                </label>
+                                <label id="lblTaskSourceTopology" style="display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 5px; cursor: pointer; font-size: 12px; font-weight: 600; background: transparent; color: var(--text-secondary); border: 1px solid transparent; transition: all 0.15s;">
+                                    <input type="radio" name="taskTargetSource" id="taskSourceTopology" value="topology" onchange="onTaskTargetSourceChange('topology')" style="accent-color: var(--accent-cyan); margin: 0;">
+                                    <span>&#127760; Network Topology Segment</span>
+                                </label>
+                            </div>
+                        </div>
+                        <span id="taskSourceHint" style="font-size: 11.5px; color: var(--text-muted);">
+                            Manual CIDR entry and Network Topology selection are mutually exclusive.
+                        </span>
+                    </div>
+
+                    <div class="task-form-grid" style="grid-template-columns: 1.2fr 1.2fr 1fr 1fr 120px auto;">
                         <div class="form-group">
                             <label>Task Name</label>
                             <input type="text" id="taskName" class="scan-input" placeholder="e.g., DMZ Subnet Scan" required>
                         </div>
-                        <div class="form-group">
+                        <div class="form-group" id="taskCidrGroup">
                             <label>IP Block / CIDR / Targets</label>
                             <input type="text" id="taskCidr" class="scan-input" placeholder="e.g., 192.0.2.0/28 or 192.0.2.10" required>
+                        </div>
+                        <div class="form-group" id="taskTopologyGroup" style="display: none;">
+                            <label>Network Topology Segment</label>
+                            <select id="taskTopologySelect" class="task-select" disabled>
+                                <option value="">-- Select a Network Topology Segment --</option>
+                            </select>
+                            <div id="taskTopologyEmptyNote" style="display: none; margin-top: 5px; font-size: 11px; color: #ff9f0a;">
+                                No segments defined yet. <a href="javascript:void(0)" onclick="switchView('topology-settings')" style="color: var(--accent-cyan); text-decoration: underline;">Add in Network Topology</a>
+                            </div>
                         </div>
                         <div class="form-group">
                             <label>Target Ports (e.g., 1:65000)</label>
@@ -10046,8 +10130,30 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     <input type="text" id="editTaskName" class="scan-input" required>
                 </div>
                 <div class="form-group" style="margin-bottom: 14px;">
+                    <label style="margin-bottom: 6px; display: block;">Target Source (Choose One)</label>
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; padding: 4px;">
+                        <label id="lblEditTaskSourceManual" style="display: flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 10px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; background: rgba(0, 229, 255, 0.16); color: var(--accent-cyan); border: 1px solid rgba(0, 229, 255, 0.4);">
+                            <input type="radio" name="editTaskTargetSource" id="editTaskSourceManual" value="manual" checked onchange="onEditTaskTargetSourceChange('manual')" style="accent-color: var(--accent-cyan); margin: 0;">
+                            <span>Manual IP Block / CIDR</span>
+                        </label>
+                        <label id="lblEditTaskSourceTopology" style="display: flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 10px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; background: transparent; color: var(--text-secondary); border: 1px solid transparent;">
+                            <input type="radio" name="editTaskTargetSource" id="editTaskSourceTopology" value="topology" onchange="onEditTaskTargetSourceChange('topology')" style="accent-color: var(--accent-cyan); margin: 0;">
+                            <span>&#127760; Network Topology</span>
+                        </label>
+                    </div>
+                </div>
+                <div class="form-group" id="editTaskCidrGroup" style="margin-bottom: 14px;">
                     <label>IP Block / CIDR / Targets</label>
                     <input type="text" id="editTaskCidr" class="scan-input" required>
+                </div>
+                <div class="form-group" id="editTaskTopologyGroup" style="display: none; margin-bottom: 14px;">
+                    <label>Network Topology Segment</label>
+                    <select id="editTaskTopologySelect" class="task-select" disabled>
+                        <option value="">-- Select a Network Topology Segment --</option>
+                    </select>
+                    <div id="editTaskTopologyEmptyNote" style="display: none; margin-top: 5px; font-size: 11px; color: #ff9f0a;">
+                        No Network Topology segments configured yet. Add one under Settings &gt; Network Topology.
+                    </div>
                 </div>
                 <div class="form-group" style="margin-bottom: 14px;">
                     <label>Ports to Scan (e.g., 1:65000 or 80, 443, 8443)</label>
@@ -10732,6 +10838,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
             if (viewName === 'tasks') {
                 fetchTasks();
+                fetchTopology();
                 startTasksPolling();
             } else {
                 stopTasksPolling();
@@ -11519,9 +11626,13 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     : (canStop ? 'Completely Stop Scan (Cancel)' : 'Task is not running');
 
                 const tr = document.createElement('tr');
+                const topoBadgeHtml = (task.target_source === 'topology' && task.topology_name)
+                    ? `<div style="margin-bottom:3px;"><span style="font-size:10px; padding:2px 7px; border-radius:4px; background:rgba(0,229,255,0.12); color:var(--accent-cyan); border:1px solid rgba(0,229,255,0.35); font-weight:600;">&#127760; Topology: ${escapeHtml(task.topology_name)}</span></div>`
+                    : '';
                 tr.innerHTML = `
                     <td><strong style="color:#fff;">${escapeHtml(task.name)}</strong></td>
                     <td>
+                        ${topoBadgeHtml}
                         <code>${escapeHtml(task.cidr)}</code>
                         ${task.passive_sniffing ? '<div style="margin-top:2px;"><span style="font-size:10px; padding:1px 6px; border-radius:4px; background:rgba(191,90,242,0.18); color:#bf5af2; border:1px solid rgba(191,90,242,0.4);">&#129416; Passive Sniffing (On/Off)</span></div>' : ''}
                     </td>
@@ -11555,12 +11666,144 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             });
         }
 
+        function populateTaskTopologySelects(editSelectedId, editFallbackTask) {
+            const selects = [
+                { sel: document.getElementById('taskTopologySelect'), emptyNote: document.getElementById('taskTopologyEmptyNote'), isEdit: false },
+                { sel: document.getElementById('editTaskTopologySelect'), emptyNote: document.getElementById('editTaskTopologyEmptyNote'), isEdit: true }
+            ];
+            selects.forEach(({ sel, emptyNote, isEdit }) => {
+                if (!sel) return;
+                const prevVal = isEdit && editSelectedId !== undefined ? editSelectedId : sel.value;
+                sel.innerHTML = '';
+                const placeholder = document.createElement('option');
+                placeholder.value = '';
+                placeholder.textContent = currentTopology.length > 0
+                    ? '-- Select a Network Topology Segment --'
+                    : '-- No Network Topology Segments Configured --';
+                sel.appendChild(placeholder);
+
+                let foundSelected = false;
+                currentTopology.forEach(seg => {
+                    const opt = document.createElement('option');
+                    opt.value = seg.id;
+                    const crit = seg.criticality ? ` [${seg.criticality}]` : '';
+                    opt.textContent = `${seg.name} — ${seg.cidr}${crit}`;
+                    if (prevVal && String(seg.id) === String(prevVal)) {
+                        opt.selected = true;
+                        foundSelected = true;
+                    }
+                    sel.appendChild(opt);
+                });
+
+                if (isEdit && prevVal && !foundSelected && editFallbackTask) {
+                    const ghostOpt = document.createElement('option');
+                    ghostOpt.value = prevVal;
+                    ghostOpt.textContent = `[Removed Segment] ${editFallbackTask.topology_name || prevVal} — ${editFallbackTask.cidr}`;
+                    ghostOpt.disabled = true;
+                    ghostOpt.selected = true;
+                    sel.appendChild(ghostOpt);
+                }
+
+                if (emptyNote) {
+                    emptyNote.style.display = (currentTopology.length === 0) ? 'block' : 'none';
+                }
+            });
+        }
+
+        function _styleTargetSourceLabels(lblManual, lblTopo, mode) {
+            const activeCss = 'rgba(0, 229, 255, 0.16)';
+            const activeBorder = '1px solid rgba(0, 229, 255, 0.4)';
+            if (lblManual) {
+                lblManual.style.background = (mode === 'manual') ? activeCss : 'transparent';
+                lblManual.style.color = (mode === 'manual') ? 'var(--accent-cyan)' : 'var(--text-secondary)';
+                lblManual.style.border = (mode === 'manual') ? activeBorder : '1px solid transparent';
+            }
+            if (lblTopo) {
+                lblTopo.style.background = (mode === 'topology') ? activeCss : 'transparent';
+                lblTopo.style.color = (mode === 'topology') ? 'var(--accent-cyan)' : 'var(--text-secondary)';
+                lblTopo.style.border = (mode === 'topology') ? activeBorder : '1px solid transparent';
+            }
+        }
+
+        function onTaskTargetSourceChange(mode) {
+            const resolved = (mode === 'topology') ? 'topology' : 'manual';
+            const rMan = document.getElementById('taskSourceManual');
+            const rTop = document.getElementById('taskSourceTopology');
+            if (rMan) rMan.checked = (resolved === 'manual');
+            if (rTop) rTop.checked = (resolved === 'topology');
+            _styleTargetSourceLabels(
+                document.getElementById('lblTaskSourceManual'),
+                document.getElementById('lblTaskSourceTopology'),
+                resolved
+            );
+
+            const cidrGrp = document.getElementById('taskCidrGroup');
+            const cidrInp = document.getElementById('taskCidr');
+            const topoGrp = document.getElementById('taskTopologyGroup');
+            const topoSel = document.getElementById('taskTopologySelect');
+
+            if (resolved === 'topology') {
+                if (cidrGrp) cidrGrp.style.display = 'none';
+                if (cidrInp) { cidrInp.disabled = true; cidrInp.required = false; cidrInp.value = ''; }
+                if (topoGrp) topoGrp.style.display = 'block';
+                if (topoSel) { topoSel.disabled = false; topoSel.required = true; }
+                populateTaskTopologySelects();
+            } else {
+                if (topoGrp) topoGrp.style.display = 'none';
+                if (topoSel) { topoSel.disabled = true; topoSel.required = false; topoSel.value = ''; }
+                if (cidrGrp) cidrGrp.style.display = 'block';
+                if (cidrInp) { cidrInp.disabled = false; cidrInp.required = true; }
+            }
+        }
+
+        function onEditTaskTargetSourceChange(mode) {
+            const resolved = (mode === 'topology') ? 'topology' : 'manual';
+            const rMan = document.getElementById('editTaskSourceManual');
+            const rTop = document.getElementById('editTaskSourceTopology');
+            if (rMan) rMan.checked = (resolved === 'manual');
+            if (rTop) rTop.checked = (resolved === 'topology');
+            _styleTargetSourceLabels(
+                document.getElementById('lblEditTaskSourceManual'),
+                document.getElementById('lblEditTaskSourceTopology'),
+                resolved
+            );
+
+            const cidrGrp = document.getElementById('editTaskCidrGroup');
+            const cidrInp = document.getElementById('editTaskCidr');
+            const topoGrp = document.getElementById('editTaskTopologyGroup');
+            const topoSel = document.getElementById('editTaskTopologySelect');
+
+            if (resolved === 'topology') {
+                if (cidrGrp) cidrGrp.style.display = 'none';
+                if (cidrInp) { cidrInp.disabled = true; cidrInp.required = false; }
+                if (topoGrp) topoGrp.style.display = 'block';
+                if (topoSel) { topoSel.disabled = false; topoSel.required = true; }
+            } else {
+                if (topoGrp) topoGrp.style.display = 'none';
+                if (topoSel) { topoSel.disabled = true; topoSel.required = false; }
+                if (cidrGrp) cidrGrp.style.display = 'block';
+                if (cidrInp) { cidrInp.disabled = false; cidrInp.required = true; }
+            }
+        }
+
         async function handleCreateTask(e) {
             e.preventDefault();
             const name = document.getElementById('taskName').value.trim();
-            const cidr = document.getElementById('taskCidr').value.trim();
+            const isTopologyMode = document.getElementById('taskSourceTopology') && document.getElementById('taskSourceTopology').checked;
+            const targetSource = isTopologyMode ? 'topology' : 'manual';
+            const cidr = isTopologyMode ? '' : document.getElementById('taskCidr').value.trim();
+            const topologyId = isTopologyMode ? (document.getElementById('taskTopologySelect').value || '').trim() : '';
             const ports = document.getElementById('taskPorts').value.trim();
             const passiveSniffing = document.getElementById('taskPassiveSniffing') ? document.getElementById('taskPassiveSniffing').checked : false;
+
+            if (targetSource === 'topology' && !topologyId) {
+                showNotice('Validation', 'Please select a Network Topology segment, or switch to Manual IP Block / CIDR mode.', '<span style="font-size:38px; color:#ff9f0a;">&#9888;</span>');
+                return;
+            }
+            if (targetSource === 'manual' && !cidr) {
+                showNotice('Validation', 'Please enter a target IP Block / CIDR, or switch to Network Topology mode.', '<span style="font-size:38px; color:#ff9f0a;">&#9888;</span>');
+                return;
+            }
 
             let interval, startTime;
             if (passiveSniffing) {
@@ -11573,14 +11816,34 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             }
 
             try {
+                const payload = {
+                    name,
+                    target_source: targetSource,
+                    ports,
+                    interval_minutes: interval,
+                    start_time: startTime,
+                    passive_sniffing: passiveSniffing
+                };
+                if (targetSource === 'topology') {
+                    payload.topology_id = topologyId;
+                } else {
+                    payload.cidr = cidr;
+                }
+
                 const res = await apiFetch('/api/tasks', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ name, cidr, ports, interval_minutes: interval, start_time: startTime, passive_sniffing: passiveSniffing })
+                    body: JSON.stringify(payload)
                 });
-                await res.json();
+                const data = await res.json();
+                if (!res.ok) {
+                    showNotice('Error', data.error || 'Failed to create task.', '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                    return;
+                }
                 document.getElementById('taskName').value = '';
                 document.getElementById('taskCidr').value = '';
+                const topoSel = document.getElementById('taskTopologySelect');
+                if (topoSel) topoSel.value = '';
                 await fetchTasks();
                 showToast(passiveSniffing ? 'Passive sniffing task created (On/Off mode).' : 'Scan task saved successfully.', 'success');
             } catch (err) {
@@ -11720,16 +11983,23 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         /* ---------------------------------------------------- */
         /* Edit Task Modal                                      */
         /* ---------------------------------------------------- */
-        function openEditTaskModal(id) {
+        async function openEditTaskModal(id) {
             const task = currentTasks.find(t => t.id === id);
             if (!task) return;
 
+            await fetchTopology();
+
             document.getElementById('editTaskId').value = task.id;
             document.getElementById('editTaskName').value = task.name;
-            document.getElementById('editTaskCidr').value = task.cidr;
             document.getElementById('editTaskPorts').value = task.ports;
             document.getElementById('editTaskInterval').value = (task.interval_minutes === -2) ? '-1' : task.interval_minutes;
             document.getElementById('editTaskStartTime').value = (task.start_time && task.start_time !== '-') ? task.start_time : '03:00';
+
+            const isTopo = (task.target_source === 'topology' || !!task.topology_id);
+            populateTaskTopologySelects(isTopo ? task.topology_id : '', task);
+            document.getElementById('editTaskCidr').value = isTopo ? '' : (task.cidr || '');
+            onEditTaskTargetSourceChange(isTopo ? 'topology' : 'manual');
+
             const editSniff = document.getElementById('editTaskPassiveSniffing');
             if (editSniff) {
                 editSniff.checked = !!task.passive_sniffing;
@@ -11750,9 +12020,21 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             e.preventDefault();
             const id = document.getElementById('editTaskId').value;
             const name = document.getElementById('editTaskName').value.trim();
-            const cidr = document.getElementById('editTaskCidr').value.trim();
+            const isTopologyMode = document.getElementById('editTaskSourceTopology') && document.getElementById('editTaskSourceTopology').checked;
+            const targetSource = isTopologyMode ? 'topology' : 'manual';
+            const cidr = isTopologyMode ? '' : document.getElementById('editTaskCidr').value.trim();
+            const topologyId = isTopologyMode ? (document.getElementById('editTaskTopologySelect').value || '').trim() : '';
             const ports = document.getElementById('editTaskPorts').value.trim();
             const passiveSniffing = document.getElementById('editTaskPassiveSniffing') ? document.getElementById('editTaskPassiveSniffing').checked : false;
+
+            if (targetSource === 'topology' && !topologyId) {
+                showNotice('Validation', 'Please select a valid Network Topology segment, or switch to Manual IP Block / CIDR mode.', '<span style="font-size:38px; color:#ff9f0a;">&#9888;</span>');
+                return;
+            }
+            if (targetSource === 'manual' && !cidr) {
+                showNotice('Validation', 'Please enter a target IP Block / CIDR, or switch to Network Topology mode.', '<span style="font-size:38px; color:#ff9f0a;">&#9888;</span>');
+                return;
+            }
 
             let interval, startTime;
             if (passiveSniffing) {
@@ -11765,20 +12047,31 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             }
 
             try {
+                const payload = {
+                    id,
+                    name,
+                    target_source: targetSource,
+                    ports,
+                    interval_minutes: interval,
+                    start_time: startTime,
+                    passive_sniffing: passiveSniffing
+                };
+                if (targetSource === 'topology') {
+                    payload.topology_id = topologyId;
+                } else {
+                    payload.cidr = cidr;
+                }
+
                 const res = await apiFetch('/api/tasks/edit', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        id,
-                        name,
-                        cidr,
-                        ports,
-                        interval_minutes: interval,
-                        start_time: startTime,
-                        passive_sniffing: passiveSniffing
-                    })
+                    body: JSON.stringify(payload)
                 });
-                await res.json();
+                const data = await res.json();
+                if (!res.ok) {
+                    showNotice('Error', data.error || 'Failed to update scan task.', '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                    return;
+                }
                 closeEditTaskModalDirect();
                 await fetchTasks();
                 showNotice('Info', 'Scan task updated successfully.');
@@ -11969,6 +12262,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 if (!res.ok) return;
                 currentTopology = await res.json();
                 renderTopologyTable();
+                populateTaskTopologySelects();
             } catch (e) {
                 console.error('Failed to fetch network topology:', e);
             }
@@ -17131,12 +17425,16 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
 
         elif path == "/api/tasks":
             try:
-                name = payload.get("name", "Unnamed Task")
-                cidr = payload.get("cidr") or payload.get("target", "")
-                ports = payload.get("ports", "443, 8443")
+                name = str(payload.get("name", "")).strip() or "Unnamed Task"
+                resolved_target = resolve_task_target_source(payload)
+                cidr = resolved_target["cidr"]
+                target_source = resolved_target["target_source"]
+                topology_id = resolved_target["topology_id"]
+                topology_name = resolved_target["topology_name"]
+                ports = str(payload.get("ports", "443, 8443")).strip() or "443, 8443"
                 passive_sniffing = bool(payload.get("passive_sniffing", False))
                 interval_raw = payload.get("interval_minutes", payload.get("interval", 15))
-                start_time = payload.get("start_time", "03:00").strip()
+                start_time = str(payload.get("start_time", "03:00")).strip()
                 if not start_time:
                     start_time = "03:00"
 
@@ -17175,6 +17473,9 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                     "created_at": now.strftime("%Y-%m-%d %H:%M:%S UTC"),
                     "name": name,
                     "cidr": cidr,
+                    "target_source": target_source,
+                    "topology_id": topology_id,
+                    "topology_name": topology_name,
                     "ports": ports,
                     "interval_minutes": interval,
                     "interval_label": interval_label,
@@ -17201,8 +17502,10 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 }
 
                 SCHEDULED_TASKS.insert(0, task_obj)
+                save_scheduled_tasks(SCHEDULED_TASKS)
                 user = sess.get("username", "admin") if sess else "admin"
-                SyslogForwarder.send("JOB_CREATED", f"User '{user}' created task '{name}' (ID: {task_obj['id']}, target: {cidr}, interval: {interval_label}).", severity=5)
+                src_note = f"topology:{topology_name} ({cidr})" if target_source == "topology" else cidr
+                SyslogForwarder.send("JOB_CREATED", f"User '{user}' created task '{name}' (ID: {task_obj['id']}, target: {src_note}, interval: {interval_label}).", severity=5)
 
                 if interval == 0:
                     threading.Thread(target=execute_scan_task, args=(task_obj,), daemon=True).start()
@@ -17340,53 +17643,65 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             task_id = payload.get("id")
             task = next((t for t in SCHEDULED_TASKS if t["id"] == task_id), None)
             if task:
-                task["name"] = payload.get("name", task["name"]).strip()
-                task["cidr"] = payload.get("cidr", task["cidr"]).strip()
-                task["ports"] = payload.get("ports", task["ports"]).strip()
+                try:
+                    # Validate mutually exclusive target source if any target field is provided
+                    if any(k in payload for k in ("target_source", "cidr", "target", "topology_id")):
+                        resolved_target = resolve_task_target_source(payload)
+                        task["cidr"] = resolved_target["cidr"]
+                        task["target_source"] = resolved_target["target_source"]
+                        task["topology_id"] = resolved_target["topology_id"]
+                        task["topology_name"] = resolved_target["topology_name"]
 
-                if "passive_sniffing" in payload:
-                    task["passive_sniffing"] = bool(payload["passive_sniffing"])
+                    task["name"] = str(payload.get("name", task["name"])).strip() or task["name"]
+                    task["ports"] = str(payload.get("ports", task["ports"])).strip() or task["ports"]
 
-                if task.get("passive_sniffing"):
-                    task["interval_minutes"] = -2
-                    task["interval_label"] = "Continuous Sniffing (On/Off)"
-                    task["start_time"] = "-"
-                    task["next_run"] = "Continuous Sniffing (On/Off)"
-                    task["next_run_ts"] = None
-                else:
-                    interval_raw = payload.get("interval_minutes", task.get("interval_minutes", 15))
-                    if str(interval_raw).lower() in ["manual", "-1"]:
-                        interval = -1
-                        interval_label = "Manual"
+                    if "passive_sniffing" in payload:
+                        task["passive_sniffing"] = bool(payload["passive_sniffing"])
+
+                    if task.get("passive_sniffing"):
+                        task["interval_minutes"] = -2
+                        task["interval_label"] = "Continuous Sniffing (On/Off)"
+                        task["start_time"] = "-"
+                        task["next_run"] = "Continuous Sniffing (On/Off)"
+                        task["next_run_ts"] = None
                     else:
-                        try:
-                            interval = int(interval_raw)
-                        except Exception:
-                            interval = 15
-                        interval_map = {
-                            -1: "Manual",
-                            5: "Every 5 Minutes",
-                            15: "Every 15 Minutes",
-                            60: "Every 1 Hour",
-                            1440: "Once Daily",
-                            0: "Run Once"
-                        }
-                        interval_label = interval_map.get(interval, f"Every {interval} Minutes")
+                        interval_raw = payload.get("interval_minutes", task.get("interval_minutes", 15))
+                        if str(interval_raw).lower() in ["manual", "-1"]:
+                            interval = -1
+                            interval_label = "Manual"
+                        else:
+                            try:
+                                interval = int(interval_raw)
+                            except Exception:
+                                interval = 15
+                            interval_map = {
+                                -1: "Manual",
+                                5: "Every 5 Minutes",
+                                15: "Every 15 Minutes",
+                                60: "Every 1 Hour",
+                                1440: "Once Daily",
+                                0: "Run Once"
+                            }
+                            interval_label = interval_map.get(interval, f"Every {interval} Minutes")
 
-                    start_time = payload.get("start_time", task.get("start_time", "03:00")).strip()
-                    if not start_time:
-                        start_time = "03:00"
+                        start_time = str(payload.get("start_time", task.get("start_time", "03:00"))).strip()
+                        if not start_time:
+                            start_time = "03:00"
 
-                    task["interval_minutes"] = interval
-                    task["interval_label"] = interval_label
-                    task["start_time"] = start_time
-                    now = datetime.now(timezone.utc)
-                    next_str, next_ts = calculate_next_run(interval, start_time, now)
-                    task["next_run"] = next_str
-                    task["next_run_ts"] = next_ts
+                        task["interval_minutes"] = interval
+                        task["interval_label"] = interval_label
+                        task["start_time"] = start_time
+                        now = datetime.now(timezone.utc)
+                        next_str, next_ts = calculate_next_run(interval, start_time, now)
+                        task["next_run"] = next_str
+                        task["next_run_ts"] = next_ts
 
-                res = json.dumps({"status": "updated", "task": task}, ensure_ascii=False).encode("utf-8")
-                self.send_response(200)
+                    save_scheduled_tasks(SCHEDULED_TASKS)
+                    res = json.dumps({"status": "updated", "task": task}, ensure_ascii=False).encode("utf-8")
+                    self.send_response(200)
+                except ValueError as val_err:
+                    res = json.dumps({"error": str(val_err)}, ensure_ascii=False).encode("utf-8")
+                    self.send_response(400)
             else:
                 res = json.dumps({"error": "Task not found."}).encode("utf-8")
                 self.send_response(404)
@@ -17399,6 +17714,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
         elif path == "/api/tasks/delete":
             task_id = payload.get("id")
             SCHEDULED_TASKS = [t for t in SCHEDULED_TASKS if t["id"] != task_id]
+            save_scheduled_tasks(SCHEDULED_TASKS)
             user = sess.get("username", "admin") if sess else "admin"
             SyslogForwarder.send("JOB_DELETED", f"User '{user}' deleted task (ID: {task_id}).", severity=5)
             res = json.dumps({"status": "deleted"}).encode("utf-8")
