@@ -6624,8 +6624,32 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             max-width: 720px;
             max-height: 88vh;
             overflow-y: auto;
+            overflow-x: hidden;
             position: relative;
             box-shadow: 0 10px 40px rgba(0,0,0,0.6);
+            box-sizing: border-box;
+        }
+        #detailModal .modal-body {
+            width: 94%;
+            max-width: 960px;
+            overflow-y: auto;
+            overflow-x: hidden;
+        }
+        #detailModal .modal-body * {
+            box-sizing: border-box;
+            max-width: 100%;
+        }
+        #detailModal h3,
+        #detailModal p,
+        #detailModal .verdict-box,
+        #detailModal .verdict-box *,
+        #detailModal .alert-analyst-box,
+        #detailModal .alert-verified-box,
+        #detailModal #mAiCommentaryText,
+        #detailModal #mAiRecommendationText,
+        #detailModal #mAiRestrictedNotice {
+            overflow-wrap: anywhere;
+            word-break: break-word;
         }
         .close-btn {
             position: absolute;
@@ -6641,12 +6665,30 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         .detail-row {
             display: flex;
             justify-content: space-between;
+            align-items: flex-start;
+            gap: 16px;
             padding: 10px 0;
             border-bottom: 1px solid rgba(255, 255, 255, 0.05);
             font-size: 13px;
         }
-        .detail-row .lbl { color: var(--text-secondary); }
-        .detail-row .val { color: var(--text-primary); font-family: monospace; font-weight: 500; text-align: right; }
+        .detail-row .lbl {
+            color: var(--text-secondary);
+            flex: 0 1 38%;
+            min-width: 0;
+            overflow-wrap: break-word;
+        }
+        .detail-row .val {
+            color: var(--text-primary);
+            font-family: monospace;
+            font-weight: 500;
+            text-align: right;
+            flex: 1 1 58%;
+            min-width: 0;
+            white-space: normal;
+            overflow-wrap: anywhere;
+            word-break: break-word;
+            line-height: 1.45;
+        }
         .verdict-box {
             background: rgba(255, 59, 48, 0.08);
             border: 1px solid rgba(255, 59, 48, 0.2);
@@ -6655,6 +6697,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             margin-top: 16px;
             font-size: 12.5px;
             line-height: 1.6;
+            overflow-wrap: anywhere;
+            word-break: break-word;
         }
 
         /* Açıklanabilir Skorlama ve En Zayıf Halka Kırılımı Stilleri */
@@ -6665,11 +6709,14 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             padding: 16px;
             margin-top: 18px;
             margin-bottom: 16px;
+            overflow-x: hidden;
         }
         .score-breakdown-header {
             display: flex;
+            flex-wrap: wrap;
             justify-content: space-between;
             align-items: center;
+            gap: 8px;
             margin-bottom: 12px;
             padding-bottom: 10px;
             border-bottom: 1px solid rgba(255, 255, 255, 0.07);
@@ -6721,16 +6768,20 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             color: var(--accent-cyan);
             margin-bottom: 14px;
             display: flex;
+            flex-wrap: wrap;
             align-items: center;
             justify-content: space-between;
+            gap: 8px;
+            overflow-wrap: anywhere;
+            word-break: break-word;
         }
         .score-comp-grid {
             display: grid;
-            grid-template-columns: 1fr 1fr;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
             gap: 10px;
         }
-        @media (max-width: 600px) {
-            .score-comp-grid { grid-template-columns: 1fr; }
+        @media (max-width: 680px) {
+            .score-comp-grid { grid-template-columns: minmax(0, 1fr); }
         }
         .score-comp-item {
             background: rgba(255, 255, 255, 0.03);
@@ -6740,6 +6791,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             display: flex;
             flex-direction: column;
             gap: 6px;
+            min-width: 0;
         }
         .score-comp-item.is-weakest {
             border-color: rgba(255, 69, 58, 0.4);
@@ -6747,13 +6799,17 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
         .score-comp-top {
             display: flex;
+            flex-wrap: wrap;
             justify-content: space-between;
             align-items: center;
+            gap: 6px;
         }
         .score-comp-name {
             font-size: 12px;
             font-weight: 600;
             color: var(--text-primary);
+            min-width: 0;
+            overflow-wrap: break-word;
         }
         .score-comp-pts {
             font-size: 11px;
@@ -6770,9 +6826,10 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             font-size: 11.5px;
             font-family: monospace;
             color: var(--text-secondary);
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
+            white-space: normal;
+            overflow-wrap: anywhere;
+            word-break: break-word;
+            line-height: 1.4;
         }
         .score-comp-badge {
             display: inline-block;
@@ -6781,6 +6838,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             border-radius: 4px;
             font-weight: 600;
             width: fit-content;
+            max-width: 100%;
+            white-space: normal;
+            overflow-wrap: break-word;
         }
         .badge-status-secure { background: rgba(48, 209, 88, 0.15); color: #5cdb7d; border: 1px solid rgba(48, 209, 88, 0.3); }
         .badge-status-warning { background: rgba(255, 159, 10, 0.15); color: #ffb340; border: 1px solid rgba(255, 159, 10, 0.3); }
@@ -6788,8 +6848,10 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         .score-comp-exp {
             font-size: 11px;
             color: var(--text-muted);
-            line-height: 1.4;
+            line-height: 1.45;
             margin-top: 2px;
+            overflow-wrap: anywhere;
+            word-break: break-word;
         }
 
         /* Kriptografik Fallback Menşei (Provenance) & El Sıkışma Kanıtı Stilleri */
@@ -6800,11 +6862,14 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             padding: 16px;
             margin-top: 14px;
             margin-bottom: 14px;
+            overflow-x: hidden;
         }
         .fallback-evidence-header {
             display: flex;
+            flex-wrap: wrap;
             justify-content: space-between;
             align-items: center;
+            gap: 8px;
             margin-bottom: 10px;
             padding-bottom: 8px;
             border-bottom: 1px solid rgba(255, 255, 255, 0.07);
@@ -6816,6 +6881,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             display: flex;
             align-items: center;
             gap: 8px;
+            min-width: 0;
+            overflow-wrap: break-word;
         }
         .fallback-provenance-badge {
             font-size: 11.5px;
@@ -6823,6 +6890,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             padding: 3px 9px;
             border-radius: 6px;
             letter-spacing: 0.3px;
+            white-space: normal;
+            overflow-wrap: break-word;
         }
         .provenance-authentic {
             background: rgba(48, 209, 88, 0.15);
@@ -6853,44 +6922,55 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             border-radius: 6px;
             padding: 8px 12px;
             margin-bottom: 12px;
+            overflow-wrap: anywhere;
+            word-break: break-word;
         }
         .fallback-table-wrapper {
-            overflow-x: auto;
+            overflow-x: hidden;
             border: 1px solid rgba(255, 255, 255, 0.08);
             border-radius: 6px;
         }
         .fallback-table {
             width: 100%;
+            table-layout: fixed;
             border-collapse: collapse;
-            font-size: 11.5px;
+            font-size: 11px;
         }
         .fallback-table th {
             text-align: left;
-            padding: 7px 10px;
+            padding: 7px 8px;
             background: rgba(255, 255, 255, 0.04);
             color: var(--text-muted);
             font-weight: 600;
             text-transform: uppercase;
-            font-size: 10px;
-            letter-spacing: 0.5px;
+            font-size: 9.5px;
+            letter-spacing: 0.3px;
             border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-            white-space: nowrap;
+            white-space: normal;
+            overflow-wrap: break-word;
+            word-break: break-word;
         }
         .fallback-table td {
-            padding: 7px 10px;
+            padding: 7px 8px;
             border-bottom: 1px solid rgba(255, 255, 255, 0.04);
-            vertical-align: middle;
+            vertical-align: top;
+            white-space: normal;
+            overflow-wrap: anywhere;
+            word-break: break-word;
+            line-height: 1.4;
         }
         .fallback-table tr:last-child td {
             border-bottom: none;
         }
         .fb-status-badge {
             display: inline-block;
-            font-size: 10px;
-            padding: 2px 6px;
+            font-size: 9.5px;
+            padding: 2px 5px;
             border-radius: 4px;
             font-weight: 700;
-            white-space: nowrap;
+            white-space: normal;
+            overflow-wrap: break-word;
+            line-height: 1.3;
         }
         .fb-status-accepted {
             color: #ff7b72;
@@ -6919,11 +6999,14 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             border-radius: 8px;
             padding: 10px 14px;
             margin-bottom: 12px;
+            overflow-x: hidden;
         }
         .lb-audit-header {
             display: flex;
+            flex-wrap: wrap;
             justify-content: space-between;
             align-items: center;
+            gap: 8px;
             margin-bottom: 6px;
         }
         .lb-audit-title {
@@ -6971,14 +7054,16 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         .raw-telemetry-code {
             font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
             font-size: 10.5px;
-            padding: 2px 6px;
+            padding: 3px 6px;
             border-radius: 4px;
             background: rgba(0, 0, 0, 0.35);
-            display: inline-block;
-            max-width: 320px;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
+            display: block;
+            width: 100%;
+            max-width: 100%;
+            white-space: normal;
+            overflow-wrap: anywhere;
+            word-break: break-word;
+            line-height: 1.4;
         }
         .raw-telemetry-accepted {
             color: #79c0ff;
@@ -6997,6 +7082,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             color: #e6edf3;
             display: block;
             font-weight: 500;
+            white-space: normal;
+            overflow-wrap: anywhere;
+            word-break: break-word;
         }
         .ja3-sig-tag {
             font-family: monospace;
@@ -7004,6 +7092,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             color: var(--text-muted);
             letter-spacing: -0.2px;
             display: block;
+            white-space: normal;
+            overflow-wrap: anywhere;
+            word-break: break-all;
         }
 
         .task-form-grid {
@@ -14082,9 +14173,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             <span class="score-comp-pts ${ptsClass}">${comp.risk_points > 0 ? '+' : ''}${comp.risk_points} Puan</span>
                         </div>
                         <div class="score-comp-val" title="${escapeHtml(comp.value)}">${escapeHtml(comp.value)}</div>
-                        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:2px;">
+                        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px; margin-top:2px;">
                             <span class="score-comp-badge ${badgeStatusClass}">${escapeHtml(comp.status_label)}</span>
-                            <span style="font-size:10px; color:var(--text-muted);">${escapeHtml(comp.category || '')}</span>
+                            <span style="font-size:10px; color:var(--text-muted); overflow-wrap:break-word;">${escapeHtml(comp.category || '')}</span>
                         </div>
                         <div class="score-comp-exp">${escapeHtml(comp.explanation)}</div>
                     </div>
@@ -14227,7 +14318,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
                     rowsHtml += `
                         <tr>
-                            <td style="font-weight:600; color:#fff; white-space:nowrap;">
+                            <td style="font-weight:600; color:#fff;">
                                 ${escapeHtml(p.protocol)}
                             </td>
                             <td>
@@ -14235,13 +14326,13 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                                 ${p.ja3_sig ? `<span class="ja3-sig-tag" title="Tam JA3 İmzası: ${escapeHtml(p.ja3_sig)}">JA3: ${escapeHtml(p.ja3_sig.substring(0, 26))}...</span>` : ''}
                             </td>
                             <td>${statusBadge}</td>
-                            <td style="font-family:monospace; font-size:11px;">${cipherStr}</td>
+                            <td style="font-family:monospace; font-size:10.5px;">${cipherStr}</td>
                             <td>
                                 <span class="raw-telemetry-code ${rawClass}" title="${escapeHtml(rawRespStr)}">
                                     ${escapeHtml(rawRespStr)}
                                 </span>
                             </td>
-                            <td style="font-family:monospace; font-size:11px; white-space:nowrap;">
+                            <td style="font-family:monospace; font-size:10.5px;">
                                 <div style="color:var(--accent-cyan); font-weight:600;">${latStr}</div>
                                 <div style="color:var(--text-muted); font-size:9.5px;">${escapeHtml(timeStr)}</div>
                             </td>
@@ -14274,11 +14365,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     </div>
 
                     <!-- Hedef & SNI & WAF Koruma Bilgi Çubuğu -->
-                    <div style="display:flex; flex-wrap:wrap; gap:16px; background:rgba(0,0,0,0.25); border:1px solid rgba(255,255,255,0.06); border-radius:6px; padding:8px 12px; margin-bottom:12px; font-size:11.5px;">
+                    <div style="display:flex; flex-wrap:wrap; gap:10px 16px; background:rgba(0,0,0,0.25); border:1px solid rgba(255,255,255,0.06); border-radius:6px; padding:8px 12px; margin-bottom:12px; font-size:11.5px; overflow-wrap:anywhere;">
                         <div><span style="color:var(--text-muted);">Hedef / IP:</span> <strong style="color:#fff; font-family:monospace;">${escapeHtml(asset.target)} (${escapeHtml(targetIpDisplay)})</strong></div>
                         <div><span style="color:var(--text-muted);">SNI (RFC 6066):</span> <strong style="color:var(--accent-cyan); font-family:monospace;">${escapeHtml(sniDisplay)}</strong> <span style="font-size:10px; color:var(--text-muted);">(Literal IP gönderilmez)</span></div>
                         <div><span style="color:var(--text-muted);">Zaman:</span> <span style="color:#fff; font-family:monospace;">${escapeHtml(scanTimeDisplay)}</span></div>
-                        <div style="margin-left:auto;"><span style="color:var(--text-muted);">WAF / IDS Koruması:</span> <span style="color:#5cdb7d; font-weight:600;">&#10004; Aktif (80-200ms Jitter)</span></div>
+                        <div><span style="color:var(--text-muted);">WAF / IDS Koruması:</span> <span style="color:#5cdb7d; font-weight:600;">&#10004; Aktif (80-200ms Jitter)</span></div>
                     </div>
 
                     ${lbHtml}
@@ -14294,13 +14385,21 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
                     <div class="fallback-table-wrapper">
                         <table class="fallback-table">
+                            <colgroup>
+                                <col style="width: 11%;">
+                                <col style="width: 17%;">
+                                <col style="width: 13%;">
+                                <col style="width: 21%;">
+                                <col style="width: 26%;">
+                                <col style="width: 12%;">
+                            </colgroup>
                             <thead>
                                 <tr>
                                     <th>Protokol / Probe</th>
                                     <th>Simüle Edilen İstemci (JA3)</th>
                                     <th>Durum</th>
                                     <th>Müzakere Edilen Ciphersuite</th>
-                                    <th>Ham Sunucu Cevabı / Kanıt (Raw Telemetry)</th>
+                                    <th>Ham Sunucu Cevabı / Kanıt</th>
                                     <th>Gecikme & Zaman</th>
                                 </tr>
                             </thead>
@@ -14400,7 +14499,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             }
 
             document.getElementById('mVerdict').innerText = asset.hndl_verdict;
-            document.getElementById('mRec').innerText = '&#10003; Öneri: ' + asset.nist_recommendation;
+            document.getElementById('mRec').innerText = '✓ Öneri: ' + asset.nist_recommendation;
 
             // Kriptografik Fallback Menşei & Canlı El Sıkışma Kanıtı Render Et
             renderFallbackEvidence(asset);
