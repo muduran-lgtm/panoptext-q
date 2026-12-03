@@ -38,7 +38,11 @@ TOKEN_TTL="3600"
 REPO_URL="$DEFAULT_REPO_URL"
 REPO_BRANCH="$DEFAULT_BRANCH"
 SKIP_DEPS=false
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]:-}" ]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+else
+  SCRIPT_DIR="$(pwd)"
+fi
 TMP_CLONE_DIR=""
 
 cleanup() {
