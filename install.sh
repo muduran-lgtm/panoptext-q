@@ -249,7 +249,7 @@ print('Active profile:', prof['name'], '->', path)
 "
 
 echo -e "\n${CYAN}[4/7] Creating Clean Configuration, Master KEK, and Initial Admin Account...${NC}"
-NON_SECRET_CONFIGS=("pdf_template_config.json" "syslog_config.json" "ct_config.json" "bgp_config.json" "network_topology.json" "llm_config.json")
+NON_SECRET_CONFIGS=("pdf_template_config.json" "syslog_config.json" "ct_config.json" "bgp_config.json" "network_topology.json" "llm_config.json" "scheduled_tasks.json" "scanned_assets.json")
 for cfg in "${NON_SECRET_CONFIGS[@]}"; do
   if [ ! -f "$INSTALL_DIR/$cfg" ] && [ -f "$SCRIPT_DIR/default_configs/$cfg" ]; then
     cp "$SCRIPT_DIR/default_configs/$cfg" "$INSTALL_DIR/$cfg"

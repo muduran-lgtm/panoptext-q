@@ -14,6 +14,7 @@ import unittest
 import json
 import os
 import sys
+import tempfile
 
 import ct_monitor
 import server
@@ -21,8 +22,12 @@ import server
 class TestHNDLCTMonitor(unittest.TestCase):
 
     def setUp(self):
-        # Test icin gecici yapilandirma tanimla
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self._orig_cfg_file = ct_monitor.CT_CONFIG_FILE
+        self._orig_evt_file = ct_monitor.CT_EVENTS_FILE
         self.orig_config = ct_monitor.get_ct_config()
+        ct_monitor.CT_CONFIG_FILE = os.path.join(self._tmpdir.name, "ct_config.json")
+        ct_monitor.CT_EVENTS_FILE = os.path.join(self._tmpdir.name, "ct_events.json")
         self.test_config = {
             "enabled": True,
             "monitored_domains": [
@@ -50,8 +55,13 @@ class TestHNDLCTMonitor(unittest.TestCase):
         ct_monitor.clear_ct_events()
 
     def tearDown(self):
-        ct_monitor.save_ct_config(self.orig_config)
+        ct_monitor.set_event_callback(None)
         ct_monitor.clear_ct_events()
+        ct_monitor.CT_CONFIG_FILE = self._orig_cfg_file
+        ct_monitor.CT_EVENTS_FILE = self._orig_evt_file
+        with ct_monitor._CT_STATE_LOCK:
+            ct_monitor._CT_CONFIG = dict(self.orig_config)
+        self._tmpdir.cleanup()
 
     def test_domain_matching(self):
         patterns = self.test_config["monitored_domains"]

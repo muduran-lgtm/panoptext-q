@@ -21,34 +21,9 @@ BGP_CONFIG_FILE = os.path.join(BASE_DIR, "bgp_config.json")
 BGP_EVENTS_FILE = os.path.join(BASE_DIR, "bgp_events.json")
 
 DEFAULT_BGP_CONFIG = {
-    "enabled": True,
-    "monitored_prefixes": [
-        {
-            "prefix": "198.51.100.0/24",
-            "expected_asn": 64512,
-            "name": "Enterprise DMZ & API Gateway",
-            "max_length": 24,
-            "roa_status": "VALID",
-            "created_at": "2026-09-07 12:00:00 UTC"
-        },
-        {
-            "prefix": "203.0.113.0/22",
-            "expected_asn": 64512,
-            "name": "Enterprise Data Center & VPN",
-            "max_length": 22,
-            "roa_status": "VALID",
-            "created_at": "2026-09-07 12:00:00 UTC"
-        },
-        {
-            "prefix": "192.0.2.0/24",
-            "expected_asn": 64520,
-            "name": "Legacy Branch Infrastructure (Shadow IT / No ROA)",
-            "max_length": 24,
-            "roa_status": "NOT_FOUND",
-            "created_at": "2026-09-07 12:00:00 UTC"
-        }
-    ],
-    "monitored_asns": [64512, 64520],
+    "enabled": False,
+    "monitored_prefixes": [],
+    "monitored_asns": [],
     "cdn_exemption_enabled": True,
     "trusted_cdn_asns": [
         {"asn": 13335, "name": "Cloudflare", "description": "Cloudflare Anycast"},
@@ -65,9 +40,9 @@ DEFAULT_BGP_CONFIG = {
     "ris_live_url": "ris-live.ripe.net",
     "ris_live_port": 443,
     "ris_live_path": "/v1/stream/?format=json",
-    "ris_live_enabled": True,
+    "ris_live_enabled": False,
     "max_stored_events": 500,
-    "syslog_forwarding": True
+    "syslog_forwarding": False
 }
 
 _BGP_STATE_LOCK = threading.Lock()
@@ -325,7 +300,7 @@ def evaluate_bgp_announcement(announced_prefix: str, origin_asn: int, as_path: l
     needs_fast_track = False
 
     if is_cdn_exempt:
-        status_tag = "CDN_MUAFIYETI"
+        status_tag = "CDN_EXEMPTION"
         severity = "INFO"
         triaged_queue = "CDN_EXEMPT"
         reason = f"Routed via Trusted CDN/Anycast Provider ({matched_cdn_name} - AS{origin_asn})"
@@ -336,10 +311,10 @@ def evaluate_bgp_announcement(announced_prefix: str, origin_asn: int, as_path: l
             severity = "CRITICAL"
             if has_cbom_match:
                 triaged_queue = "CBOM_HNDL_LINE"
-                status_tag = "HNDL_KRITIK_HIJACK" if is_hndl_threat else "AKTIF_HIJACK"
+                status_tag = "HNDL_CRITICAL_HIJACK" if is_hndl_threat else "ACTIVE_HIJACK"
             else:
                 triaged_queue = "SHADOW_IT_QUEUE"
-                status_tag = "GOLGE_IT_HIJACK"
+                status_tag = "SHADOW_IT_HIJACK"
 
             reason = f"🚨 CRITICAL BGP HIJACK: {announced_prefix} is being announced by unauthorized AS{origin_asn}! (RPKI: {rpki_status}"
             if is_subprefix:
@@ -356,16 +331,16 @@ def evaluate_bgp_announcement(announced_prefix: str, origin_asn: int, as_path: l
             severity = "WARNING"
             if has_cbom_match:
                 triaged_queue = "CBOM_HNDL_LINE"
-                status_tag = "HNDL_GOZLEM_DWELL" if is_hndl_threat else "DOGRULANIYOR_DWELL"
+                status_tag = "HNDL_OBSERVE_DWELL" if is_hndl_threat else "VERIFYING_DWELL"
             else:
                 triaged_queue = "SHADOW_IT_QUEUE"
-                status_tag = "GOLGE_IT_GOZLEM"
+                status_tag = "SHADOW_IT_OBSERVE"
 
             reason = f"⚠️ Verifying: AS{origin_asn} announcement in observation window (Dwell Time active, waiting 5 min)"
             if not has_cbom_match:
                 reason += " | Shadow IT: No matching record in CBOM inventory"
     else:
-        status_tag = "DOGRULANMIS_ROTA"
+        status_tag = "VERIFIED_ROUTE"
         severity = "INFO"
         reason = f"Normal enterprise BGP announcement (AS{origin_asn}, RPKI: {rpki_status})"
 
@@ -416,7 +391,7 @@ def evaluate_bgp_announcement(announced_prefix: str, origin_asn: int, as_path: l
             _BGP_HEALTH["cdn_exempted_count"] += 1
         if triaged_queue == "SHADOW_IT_QUEUE":
             _BGP_HEALTH["shadow_it_count"] += 1
-        if status_tag in ["AKTIF_HIJACK", "HNDL_KRITIK_HIJACK", "GOLGE_IT_HIJACK"]:
+        if status_tag in ["ACTIVE_HIJACK", "HNDL_CRITICAL_HIJACK", "SHADOW_IT_HIJACK"]:
             _BGP_HEALTH["active_hijacks_count"] += 1
 
         _BGP_EVENTS.insert(0, event_record)

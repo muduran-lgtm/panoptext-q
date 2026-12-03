@@ -236,6 +236,38 @@ class TestMultiProviderLLM(unittest.TestCase):
         self.assertNotIn("gem-1234567890", json.dumps(pub))
         self.assertEqual(len(pub["providers"]), len(llm_providers.LLM_PROVIDER_CATALOG))
 
+    def test_factory_clean_default_configs(self):
+        """Ensure fresh-install default_configs ship with LLM disabled, zero tokens, and empty custom lists."""
+        import os
+        base = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(base, "default_configs", "llm_config.json"), "r", encoding="utf-8") as f:
+            llm_cfg = json.load(f)
+        self.assertFalse(llm_cfg["enabled"])
+        self.assertEqual(llm_cfg["api_key"], "")
+        self.assertEqual(llm_cfg.get("provider_keys", {}), {})
+
+        with open(os.path.join(base, "default_configs", "scheduled_tasks.json"), "r", encoding="utf-8") as f:
+            self.assertEqual(json.load(f), [])
+        with open(os.path.join(base, "default_configs", "network_topology.json"), "r", encoding="utf-8") as f:
+            self.assertEqual(json.load(f), [])
+        with open(os.path.join(base, "default_configs", "scanned_assets.json"), "r", encoding="utf-8") as f:
+            self.assertEqual(json.load(f), [])
+
+        with open(os.path.join(base, "default_configs", "bgp_config.json"), "r", encoding="utf-8") as f:
+            bgp_cfg = json.load(f)
+        self.assertFalse(bgp_cfg["enabled"])
+        self.assertEqual(bgp_cfg["monitored_prefixes"], [])
+
+        with open(os.path.join(base, "default_configs", "ct_config.json"), "r", encoding="utf-8") as f:
+            ct_cfg = json.load(f)
+        self.assertFalse(ct_cfg["enabled"])
+        self.assertEqual(ct_cfg["monitored_domains"], [])
+
+        with open(os.path.join(base, "default_configs", "syslog_config.json"), "r", encoding="utf-8") as f:
+            sys_cfg = json.load(f)
+        self.assertFalse(sys_cfg["enabled"])
+        self.assertEqual(sys_cfg["servers"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -63,6 +63,7 @@ RELEASE_FILES = [
     "default_configs/network_topology.json",
     "default_configs/pdf_template_config.json",
     "default_configs/scanned_assets.json",
+    "default_configs/scheduled_tasks.json",
     "default_configs/syslog_config.json",
     "scripts/secret_scan.py",
     "scripts/check_crypto_deps.py",

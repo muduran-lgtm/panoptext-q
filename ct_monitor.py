@@ -31,19 +31,14 @@ CT_CONFIG_FILE = os.path.join(BASE_DIR, "ct_config.json")
 CT_EVENTS_FILE = os.path.join(BASE_DIR, "ct_events.json")
 
 DEFAULT_CT_CONFIG = {
-    "enabled": True,
-    "monitored_domains": [
-        "panoptext.local",
-        "*.panoptext.local",
-        "localhost"
-    ],
+    "enabled": False,
+    "monitored_domains": [],
     "authorized_cas": [
         "DigiCert",
         "Let's Encrypt",
         "Google Trust Services",
         "Sectigo",
-        "Panoptext.Q Post-Quantum Platform",
-        "Local CA"
+        "Panoptext.Q Internal ML-DSA Root CA"
     ],
     "cdn_exemption_enabled": True,
     "trusted_cdns": [
@@ -54,7 +49,7 @@ DEFAULT_CT_CONFIG = {
         "Fastly"
     ],
     "risk_score_penalty": 25,
-    "syslog_forwarding": True,
+    "syslog_forwarding": False,
     "certstream_url": "certstream.calidog.io",
     "certstream_port": 443,
     "certstream_path": "/full-stream",

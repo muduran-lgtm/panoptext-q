@@ -1287,35 +1287,7 @@ def get_session_from_headers(headers):
 # ---------------------------------------------------------------------------
 # 3.4. NETWORK TOPOLOGY & PASSIVE PACKET SNIFFER ARCHITECTURE
 # ---------------------------------------------------------------------------
-DEFAULT_TOPOLOGY = [
-    {
-        "id": "TOPO-001",
-        "name": "Corporate Internal Network (Sample RFC 5737)",
-        "cidr": "192.0.2.0/24",
-        "criticality": "Corporate Internal Network (LAN)",
-        "description": "Sample internal user and management workstation segment (RFC 5737 documentation range)",
-        "color": "#00e5ff",
-        "created_at": "2026-01-01 00:00:00 UTC"
-    },
-    {
-        "id": "TOPO-002",
-        "name": "OT Network (Operational Technology & SCADA)",
-        "cidr": "198.51.100.0/24",
-        "criticality": "Critical Infrastructure / OT",
-        "description": "Sample industrial control systems, PLC, and SCADA operational telemetry segment",
-        "color": "#ff9f0a",
-        "created_at": "2026-01-01 00:00:00 UTC"
-    },
-    {
-        "id": "TOPO-003",
-        "name": "DMZ & External-Facing Gateway",
-        "cidr": "203.0.113.0/24",
-        "criticality": "External-Facing DMZ",
-        "description": "Sample reverse proxy, API gateway, and external-access load balancers",
-        "color": "#bf5af2",
-        "created_at": "2026-01-01 00:00:00 UTC"
-    }
-]
+DEFAULT_TOPOLOGY = []
 
 def load_network_topology():
     if os.path.exists(TOPOLOGY_FILE):

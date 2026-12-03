@@ -1,9 +1,6 @@
 {
   "enabled": false,
-  "monitored_domains": [
-    "example.invalid",
-    "*.example.invalid"
-  ],
+  "monitored_domains": [],
   "authorized_cas": [
     "DigiCert",
     "Let's Encrypt",
@@ -25,5 +22,6 @@
   "certstream_port": 443,
   "certstream_path": "/full-stream",
   "crtsh_fallback_enabled": true,
-  "crtsh_interval_seconds": 300
+  "crtsh_interval_seconds": 300,
+  "max_stored_events": 500
 }
