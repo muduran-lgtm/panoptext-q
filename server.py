@@ -39,6 +39,7 @@ from concurrent.futures import ThreadPoolExecutor
 import cert_manager
 import crypto_risk_model
 import kek_providers
+import llm_providers
 import mldsa_ca
 import token_manager
 import ct_monitor
@@ -1397,6 +1398,11 @@ DEFAULT_LLM_CONFIG = {
     "provider": "gemini",
     "api_key": "",
     "model": "gemini-2.5-flash",
+    "base_url": "",
+    "api_version": "2024-10-21",
+    "provider_keys": {},
+    "provider_base_urls": {},
+    "provider_models": {},
     "temperature": 0.2,
     "max_rpm": 10,
     "max_concurrency": 2,
@@ -1404,24 +1410,92 @@ DEFAULT_LLM_CONFIG = {
     "analyst_prompt": DEFAULT_ANALYST_PROMPT
 }
 
+def _mask_api_key(k: str) -> str:
+    if not k:
+        return ""
+    if len(k) >= 10:
+        return k[:6] + "..." + k[-4:]
+    return "***"
+
+def _build_public_llm_config(cfg: dict) -> dict:
+    active_provider = (cfg.get("provider") or "gemini").strip().lower()
+    meta = llm_providers.get_provider_meta(active_provider)
+    pkeys = cfg.get("provider_keys") if isinstance(cfg.get("provider_keys"), dict) else {}
+    purls = cfg.get("provider_base_urls") if isinstance(cfg.get("provider_base_urls"), dict) else {}
+    pmodels = cfg.get("provider_models") if isinstance(cfg.get("provider_models"), dict) else {}
+
+    active_key = pkeys.get(active_provider, "") or (cfg.get("api_key", "") if active_provider == (cfg.get("provider") or "gemini").strip().lower() else "")
+    active_base_url = purls.get(active_provider, "") or cfg.get("base_url", "")
+
+    provider_states = {}
+    for p in llm_providers.LLM_PROVIDER_CATALOG:
+        pid = p["id"]
+        pk = pkeys.get(pid, "")
+        provider_states[pid] = {
+            "has_key": bool(pk),
+            "masked_key": _mask_api_key(pk),
+            "base_url": purls.get(pid, ""),
+            "model": pmodels.get(pid, p["default_model"]),
+        }
+
+    return {
+        "enabled": bool(cfg.get("enabled", False)),
+        "provider": meta["id"],
+        "provider_name": meta["name"],
+        "model": cfg.get("model") or meta["default_model"],
+        "base_url": active_base_url,
+        "api_version": cfg.get("api_version") or meta.get("default_api_version", "2024-10-21"),
+        "temperature": cfg.get("temperature", 0.2),
+        "max_rpm": cfg.get("max_rpm", 10),
+        "max_concurrency": cfg.get("max_concurrency", 2),
+        "min_interval_seconds": cfg.get("min_interval_seconds", 1.5),
+        "analyst_prompt": cfg.get("analyst_prompt", DEFAULT_ANALYST_PROMPT),
+        "default_analyst_prompt": DEFAULT_ANALYST_PROMPT,
+        "has_key": bool(active_key),
+        "masked_key": _mask_api_key(active_key),
+        "providers": llm_providers.LLM_PROVIDER_CATALOG,
+        "provider_states": provider_states,
+        "rate_status": LLM_RATE_LIMITER.get_status(),
+    }
+
 def load_llm_config():
+    cfg = dict(DEFAULT_LLM_CONFIG)
+    cfg["provider_keys"] = {}
+    cfg["provider_base_urls"] = {}
+    cfg["provider_models"] = {}
     if os.path.exists(LLM_CONFIG_FILE):
         try:
             with open(LLM_CONFIG_FILE, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
-                cfg = dict(DEFAULT_LLM_CONFIG)
-                cfg.update(loaded)
-                if not cfg.get("analyst_prompt"):
-                    cfg["analyst_prompt"] = DEFAULT_ANALYST_PROMPT
-                return cfg
+                if isinstance(loaded, dict):
+                    cfg.update(loaded)
         except Exception as e:
             sys.stderr.write(f"Failed to read LLM configuration file: {e}\n")
-    return dict(DEFAULT_LLM_CONFIG)
+    if not cfg.get("analyst_prompt"):
+        cfg["analyst_prompt"] = DEFAULT_ANALYST_PROMPT
+    if not isinstance(cfg.get("provider_keys"), dict):
+        cfg["provider_keys"] = {}
+    if not isinstance(cfg.get("provider_base_urls"), dict):
+        cfg["provider_base_urls"] = {}
+    if not isinstance(cfg.get("provider_models"), dict):
+        cfg["provider_models"] = {}
+    prov = (cfg.get("provider") or "gemini").strip().lower()
+    if cfg.get("api_key") and prov not in cfg["provider_keys"]:
+        cfg["provider_keys"][prov] = cfg["api_key"]
+    if cfg.get("base_url") and prov not in cfg["provider_base_urls"]:
+        cfg["provider_base_urls"][prov] = cfg["base_url"]
+    if cfg.get("model") and prov not in cfg["provider_models"]:
+        cfg["provider_models"][prov] = cfg["model"]
+    return cfg
 
 def save_llm_config(cfg):
     try:
         with open(LLM_CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=2, ensure_ascii=False)
+        try:
+            os.chmod(LLM_CONFIG_FILE, 0o600)
+        except Exception:
+            pass
     except Exception as e:
         sys.stderr.write(f"Failed to write LLM configuration file: {e}\n")
 
@@ -3195,262 +3269,12 @@ def build_deterministic_input(asset: dict) -> dict:
         "deterministic_nist_rec": asset.get("nist_recommendation", "-")
     }
 
-class BaseLLMProvider(abc.ABC):
-    @abc.abstractmethod
-    def test_connection(self) -> dict:
-        """Returns dict: {"success": bool, "latency_ms": int, "message": str, "model": str}"""
-        pass
-
-    @abc.abstractmethod
-    def generate_briefing(self, deterministic_input: dict) -> dict:
-        """Returns dict: {"executive_summary": str, "technical_analysis": str, "quantum_threat_perspective": str, "remediation_roadmap": list}"""
-        pass
-
-class GeminiLLMProvider(BaseLLMProvider):
-    def __init__(self, api_key: str, model: str = "gemini-2.5-flash", temperature: float = 0.2, analyst_prompt: str = None):
-        self.api_key = (api_key or "").strip()
-        self.model = (model or "gemini-2.5-flash").strip()
-        self.analyst_prompt = (analyst_prompt or "").strip() or LLM_CONFIG.get("analyst_prompt") or DEFAULT_ANALYST_PROMPT
-        try:
-            self.temperature = max(0.0, min(1.0, float(temperature)))
-        except Exception:
-            self.temperature = 0.2
-
-    def test_connection(self) -> dict:
-        if not self.api_key:
-            return {"success": False, "latency_ms": 0, "message": "API key not provided.", "model": self.model}
-
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(self.model)}:generateContent?key={urllib.parse.quote(self.api_key)}"
-        test_payload = {
-            "contents": [
-                {"role": "user", "parts": [{"text": "Panoptext.Q Security Gateway Health Check. Respond with JSON: {\"status\": \"ok\"}"}]}
-            ],
-            "generationConfig": {
-                "temperature": 0.0,
-                "maxOutputTokens": 40
-            }
-        }
-
-        t0 = time.time()
-        try:
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(test_payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST"
-            )
-            with llm_rate_limit_scope(timeout=10.0):
-                with urllib.request.urlopen(req, timeout=12) as response:
-                    latency_ms = int((time.time() - t0) * 1000)
-                    body = response.read().decode("utf-8")
-            if not body:
-                return {
-                    "success": False,
-                    "latency_ms": latency_ms,
-                    "message": "Gemini API returned an empty response.",
-                    "model": self.model
-                }
-            res_json = json.loads(body)
-            candidates = res_json.get("candidates", [])
-            if candidates:
-                return {
-                    "success": True,
-                    "latency_ms": latency_ms,
-                    "message": f"Gemini API connection successful ({self.model}). Response time: {latency_ms} ms",
-                    "model": self.model
-                }
-            else:
-                return {
-                    "success": False,
-                    "latency_ms": latency_ms,
-                    "message": "Gemini API responded, but no candidate content was found.",
-                    "model": self.model
-                }
-        except urllib.error.HTTPError as e:
-            latency_ms = int((time.time() - t0) * 1000)
-            err_msg = f"HTTP {e.code} ({e.reason})"
-            try:
-                raw_err = e.read().decode("utf-8")
-                err_data = json.loads(raw_err)
-                if "error" in err_data and "message" in err_data["error"]:
-                    err_msg = f"HTTP {e.code}: {err_data['error']['message']}"
-            except Exception:
-                pass
-            return {"success": False, "latency_ms": latency_ms, "message": f"Connection error: {err_msg}", "model": self.model}
-        except Exception as e:
-            latency_ms = int((time.time() - t0) * 1000)
-            return {"success": False, "latency_ms": latency_ms, "message": f"Network / Connection error: {str(e)}", "model": self.model}
-
-    def generate_briefing(self, deterministic_input: dict) -> dict:
-        if not self.api_key:
-            raise ValueError("Gemini API key is not configured.")
-
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(self.model)}:generateContent?key={urllib.parse.quote(self.api_key)}"
-        user_prompt = f"{LLM_SYSTEM_PROMPT}\n\nDeterministic Scanning Engine Finding (Technical Data Must Never Be Altered):\n{json.dumps(deterministic_input, ensure_ascii=False, indent=2)}\n\nPlease return a response strictly in the requested JSON schema."
-
-        request_data = {
-            "contents": [
-                {"role": "user", "parts": [{"text": user_prompt}]}
-            ],
-            "generationConfig": {
-                "temperature": self.temperature,
-                "maxOutputTokens": 1200,
-                "responseMimeType": "application/json"
-            }
-        }
-
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(request_data).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST"
-        )
-        with llm_rate_limit_scope(timeout=25.0):
-            with urllib.request.urlopen(req, timeout=25) as response:
-                body = response.read().decode("utf-8")
-            res_json = json.loads(body)
-            candidates = res_json.get("candidates", [])
-            if not candidates:
-                raise ValueError("LLM model failed to generate content.")
-            parts = candidates[0].get("content", {}).get("parts", [])
-            if not parts:
-                raise ValueError("LLM response part is empty.")
-            raw_text = parts[0].get("text", "").strip()
-
-            cleaned_text = raw_text
-            if cleaned_text.startswith("```json"):
-                cleaned_text = cleaned_text[7:]
-            elif cleaned_text.startswith("```"):
-                cleaned_text = cleaned_text[3:]
-            if cleaned_text.endswith("```"):
-                cleaned_text = cleaned_text[:-3]
-            cleaned_text = cleaned_text.strip()
-
-            parsed = json.loads(cleaned_text)
-            return {
-                "executive_summary": parsed.get("executive_summary", "").strip(),
-                "technical_analysis": parsed.get("technical_analysis", "").strip(),
-                "quantum_threat_perspective": parsed.get("quantum_threat_perspective", "").strip(),
-                "remediation_roadmap": parsed.get("remediation_roadmap", [])
-            }
-
-    def analyze_uncertain_finding(self, finding_data: dict) -> dict:
-        """Generates an AI analyst note exclusively for 'UNCERTAIN: Requires Analyst Review' findings."""
-        if not self.api_key:
-            return {}
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(self.model)}:generateContent?key={urllib.parse.quote(self.api_key)}"
-        target = finding_data.get('target') or f"{finding_data.get('host', finding_data.get('dst_ip', 'Unknown'))}:{finding_data.get('port', '')}"
-        template = (self.analyst_prompt or "").strip() or LLM_CONFIG.get("analyst_prompt") or DEFAULT_ANALYST_PROMPT
-
-        replacements = {
-            "{target}": str(target),
-            "{resolved_ip}": str(finding_data.get('resolved_ip') or finding_data.get('dst_ip') or finding_data.get('src_ip') or finding_data.get('host', 'Unknown')),
-            "{network_segment}": str(finding_data.get('network_segment') or 'Undefined (Out of Topology)'),
-            "{port}": str(finding_data.get('port', '-')),
-            "{tls_version}": str(finding_data.get('tls_version') or finding_data.get('protocol', 'Unknown')),
-            "{predicted_service}": str(finding_data.get('predicted_service', 'Unknown')),
-            "{actual_service}": str(finding_data.get('actual_service', 'Unverified')),
-            "{dpi_signature}": str(finding_data.get('dpi_signature') or 'Unmapped Target / No Match'),
-            "{cipher_name}": str(finding_data.get('cipher_name', 'Unknown')),
-            "{kex_status}": str(finding_data.get('kex_status', 'Unknown')),
-            "{hndl_verdict}": str(finding_data.get('hndl_verdict') or 'Undefined network segment and unverified packet stream')
-        }
-        prompt_text = template
-        for k, v in replacements.items():
-            prompt_text = prompt_text.replace(k, v)
-
-        request_data = {
-            "contents": [{"role": "user", "parts": [{"text": prompt_text}]}],
-            "generationConfig": {
-                "temperature": self.temperature,
-                "maxOutputTokens": 600,
-                "responseMimeType": "application/json"
-            }
-        }
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(request_data).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST"
-        )
-        with llm_rate_limit_scope(timeout=15.0):
-            with urllib.request.urlopen(req, timeout=12) as response:
-                body = response.read().decode("utf-8")
-            res_json = json.loads(body)
-            raw_text = res_json["candidates"][0]["content"]["parts"][0]["text"].strip()
-            if raw_text.startswith("```json"):
-                raw_text = raw_text[7:]
-            elif raw_text.startswith("```"):
-                raw_text = raw_text[3:]
-            if raw_text.endswith("```"):
-                raw_text = raw_text[:-3]
-            parsed = json.loads(raw_text.strip())
-            return {
-                "commentary": parsed.get("commentary", "").strip(),
-                "recommendation": parsed.get("recommendation", "").strip(),
-                "source": f"Artificial Intelligence ({self.model})",
-                "analyzed_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-                "is_ai": True,
-                "status": "UNCERTAIN: Requires Analyst Review"
-            }
-
-    def interpret_unmapped_packet(self, packet_data: dict) -> dict:
-        if not self.api_key:
-            return {}
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(self.model)}:generateContent?key={urllib.parse.quote(self.api_key)}"
-        prompt_text = f"""You are a Panoptext.Q Network Security and Cryptographic Risk Advisor.
-The following TLS handshake packet was captured from an UNMAPPED source IP OUTSIDE the organization's registered Network Topology CIDR blocks.
-
-Packet Details:
-- Source IP: {packet_data.get('src_ip')}
-- Target: {packet_data.get('dst_ip')}:{packet_data.get('port')}
-- Protocol: {packet_data.get('protocol')}
-- Cipher Suite: {packet_data.get('cipher_name')}
-- Key Exchange: {packet_data.get('kex_status')}
-
-STRICT RULES:
-1. Provide a concise 2-3 sentence professional analyst assessment ('commentary') regarding enterprise network security, Shadow IT, and segmentation anomaly risks for this unmapped traffic.
-2. Provide a concrete remediation or verification recommendation ('recommendation') for the network administrator.
-3. NEVER ALTER THE VULNERABILITY SEVERITY SCORE.
-
-Respond strictly in the following JSON format:
-{{
-  "commentary": "...",
-  "recommendation": "..."
-}}"""
-        request_data = {
-            "contents": [{"role": "user", "parts": [{"text": prompt_text}]}],
-            "generationConfig": {
-                "temperature": 0.2,
-                "maxOutputTokens": 400,
-                "responseMimeType": "application/json"
-            }
-        }
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(request_data).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST"
-        )
-        with llm_rate_limit_scope(timeout=15.0):
-            with urllib.request.urlopen(req, timeout=12) as response:
-                body = response.read().decode("utf-8")
-                res_json = json.loads(body)
-                raw_text = res_json["candidates"][0]["content"]["parts"][0]["text"].strip()
-            if raw_text.startswith("```json"):
-                raw_text = raw_text[7:]
-            elif raw_text.startswith("```"):
-                raw_text = raw_text[3:]
-            if raw_text.endswith("```"):
-                raw_text = raw_text[:-3]
-            parsed = json.loads(raw_text.strip())
-            return {
-                "commentary": parsed.get("commentary", "").strip(),
-                "recommendation": parsed.get("recommendation", "").strip(),
-                "source": f"Artificial Intelligence ({self.model})",
-                "analyzed_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-                "is_ai": True
-            }
+BaseLLMProvider = llm_providers.BaseLLMProvider
+GeminiLLMProvider = llm_providers.GeminiLLMProvider
+OpenAICompatibleLLMProvider = llm_providers.OpenAICompatibleLLMProvider
+AnthropicLLMProvider = llm_providers.AnthropicLLMProvider
+CohereLLMProvider = llm_providers.CohereLLMProvider
+OllamaLLMProvider = llm_providers.OllamaLLMProvider
 
 def generate_ai_uncertain_finding_note(finding: dict) -> dict:
     """Generates an AI analyst note exclusively for findings in 'UNCERTAIN: Requires Analyst Review' state."""
@@ -3461,18 +3285,19 @@ def generate_ai_uncertain_finding_note(finding: dict) -> dict:
     proto = finding.get("protocol") or finding.get("tls_version") or "TCP"
     cipher = finding.get("cipher_name", "")
 
-    # If AI integration is enabled, call the Gemini API
-    if LLM_CONFIG.get("enabled") and LLM_CONFIG.get("api_key"):
+    # If AI integration is enabled and the active provider is ready (API key or local endpoint), invoke LLM
+    if LLM_CONFIG.get("enabled"):
         try:
             prov = get_llm_provider()
-            if hasattr(prov, "analyze_uncertain_finding"):
-                res = prov.analyze_uncertain_finding(finding)
-                if res and res.get("commentary"):
-                    return res
-            elif hasattr(prov, "interpret_unmapped_packet"):
-                res = prov.interpret_unmapped_packet(finding)
-                if res and res.get("commentary"):
-                    return res
+            if prov.is_ready():
+                if hasattr(prov, "analyze_uncertain_finding"):
+                    res = prov.analyze_uncertain_finding(finding)
+                    if res and res.get("commentary"):
+                        return res
+                elif hasattr(prov, "interpret_unmapped_packet"):
+                    res = prov.interpret_unmapped_packet(finding)
+                    if res and res.get("commentary"):
+                        return res
         except Exception as ex:
             sys.stderr.write(f"AI analyst interpretation error ({ex}), falling back to local template.\n")
 
@@ -3581,20 +3406,11 @@ class DeterministicTemplateBriefingGenerator:
 
 def get_llm_provider(config: dict = None) -> BaseLLMProvider:
     cfg = config or LLM_CONFIG
-    provider_name = cfg.get("provider", "gemini").lower()
-    analyst_prompt = cfg.get("analyst_prompt", DEFAULT_ANALYST_PROMPT)
-    if provider_name == "gemini":
-        return GeminiLLMProvider(
-            api_key=cfg.get("api_key", ""),
-            model=cfg.get("model", "gemini-2.5-flash"),
-            temperature=cfg.get("temperature", 0.2),
-            analyst_prompt=analyst_prompt
-        )
-    return GeminiLLMProvider(
-        api_key=cfg.get("api_key", ""),
-        model=cfg.get("model", "gemini-2.5-flash"),
-        temperature=cfg.get("temperature", 0.2),
-        analyst_prompt=analyst_prompt
+    return llm_providers.create_llm_provider(
+        config=cfg,
+        system_prompt=LLM_SYSTEM_PROMPT,
+        default_analyst_prompt=DEFAULT_ANALYST_PROMPT,
+        rate_limit_scope=llm_rate_limit_scope,
     )
 
 def generate_traceability_record(deterministic_input: dict, provider_name: str, model_name: str, temperature: float, is_llm: bool, fallback_note: str = None) -> dict:
@@ -9269,33 +9085,74 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
                         <!-- Provider Selection -->
                         <div class="form-group" style="margin-bottom: 14px;">
-                            <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">AI Provider</label>
-                            <select id="llmProvider" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px;">
-                                <option value="gemini">Google Gemini (Direct REST Integration - Active)</option>
-                                <option value="openai" disabled>OpenAI GPT-4o (Extensible Architecture - Coming Soon)</option>
-                                <option value="anthropic" disabled>Anthropic Claude 3.5 (Extensible Architecture - Coming Soon)</option>
-                                <option value="ollama" disabled>Local LLM (Ollama / vLLM On-Premise - Coming Soon)</option>
+                            <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">AI Provider (14 Cloud &amp; On-Premise Engines)</label>
+                            <select id="llmProvider" onchange="onLLMProviderChange()" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px;">
+                                <optgroup label="Cloud Flagship Providers">
+                                    <option value="gemini">Google Gemini</option>
+                                    <option value="openai">OpenAI (GPT / o-Series)</option>
+                                    <option value="anthropic">Anthropic Claude</option>
+                                    <option value="azure_openai">Azure OpenAI Service</option>
+                                    <option value="xai">xAI Grok</option>
+                                </optgroup>
+                                <optgroup label="High-Speed &amp; Open-Weight Cloud APIs">
+                                    <option value="deepseek">DeepSeek</option>
+                                    <option value="mistral">Mistral AI</option>
+                                    <option value="groq">Groq (Ultra-Fast LPU)</option>
+                                    <option value="cohere">Cohere (Command)</option>
+                                    <option value="perplexity">Perplexity (Sonar)</option>
+                                    <option value="together">Together AI</option>
+                                    <option value="openrouter">OpenRouter (Unified Gateway &mdash; 300+ Models)</option>
+                                </optgroup>
+                                <optgroup label="Local / On-Premise / Self-Hosted">
+                                    <option value="ollama">Ollama (Local / On-Premise / Air-Gapped)</option>
+                                    <option value="openai_compatible">OpenAI-Compatible (vLLM / LM Studio / LocalAI / LiteLLM)</option>
+                                </optgroup>
                             </select>
+                            <span id="llmProviderDesc" style="font-size: 11px; color: var(--text-muted); margin-top: 5px; display: block;">
+                                Direct Google Gemini REST API integration with native JSON output.
+                            </span>
                         </div>
 
                         <!-- Model Selection -->
                         <div class="form-group" style="margin-bottom: 14px;">
-                            <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Model ID</label>
+                            <label id="llmModelLabel" style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Model ID</label>
                             <input type="text" id="llmModel" value="gemini-2.5-flash" placeholder="e.g., gemini-2.5-flash" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;">
-                            <span style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: block;">
-                                Recommended: <code>gemini-2.5-flash</code> for fast deterministic outputs or <code>gemini-1.5-pro</code> for deep analysis.
+                            <div id="llmModelPresets" style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px;"></div>
+                            <span style="font-size: 11px; color: var(--text-muted); margin-top: 5px; display: block;">
+                                Click a popular preset above or type any custom model identifier supported by the selected provider.
                             </span>
+                        </div>
+
+                        <!-- API Endpoint / Base URL -->
+                        <div class="form-group" id="llmBaseUrlGroup" style="margin-bottom: 14px;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                                <label id="llmBaseUrlLabel" style="font-size: 12px; color: var(--text-secondary); font-weight: 600;">API Base URL (Optional Override)</label>
+                                <span id="llmBaseUrlBadge" style="font-size: 10.5px; color: var(--text-muted); font-family: monospace;">Default endpoint used if blank</span>
+                            </div>
+                            <input type="text" id="llmBaseUrl" placeholder="https://generativelanguage.googleapis.com/v1beta" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 12.5px; font-family: monospace;">
+                            <span id="llmBaseUrlHint" style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: block;">
+                                Leave empty to use the provider's official cloud endpoint, or specify an internal gateway / proxy / local server URL.
+                            </span>
+                        </div>
+
+                        <!-- Azure OpenAI API Version (Shown only for azure_openai) -->
+                        <div class="form-group" id="llmApiVersionGroup" style="display: none; margin-bottom: 14px;">
+                            <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Azure API Version</label>
+                            <input type="text" id="llmApiVersion" value="2024-10-21" placeholder="2024-10-21" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;">
                         </div>
 
                         <!-- API Key -->
                         <div class="form-group" style="margin-bottom: 14px;">
-                            <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Gemini API Key</label>
+                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                                <label id="llmApiKeyLabel" style="font-size: 12px; color: var(--text-secondary); font-weight: 600;">Google AI Studio API Key</label>
+                                <button type="button" id="btnClearLLMKey" onclick="clearCurrentLLMKey()" style="display: none; background: rgba(255, 69, 58, 0.12); border: 1px solid rgba(255, 69, 58, 0.35); color: #ff6b64; font-size: 10.5px; padding: 2px 8px; border-radius: 5px; cursor: pointer; font-weight: 600;">Clear Saved Key</button>
+                            </div>
                             <div style="display: flex; gap: 8px; position: relative;">
                                 <input type="password" id="llmApiKey" placeholder="AIzaSy... (Leave blank to keep existing key)" style="width: 100%; padding: 10px 40px 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;">
                                 <button type="button" onclick="toggleLLMKeyVisibility()" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); background: none; border: none; color: var(--text-secondary); cursor: pointer; font-size: 15px;">&#128065;</button>
                             </div>
-                            <span style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: block;">
-                                Your Google AI Studio key is stored securely on the server side.
+                            <span id="llmApiKeyHint" style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: block;">
+                                Stored per provider on the server side with 0600 file permissions. Switching providers keeps each provider's saved key isolated.
                             </span>
                         </div>
 
@@ -13261,17 +13118,190 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         /* ---------------------------------------------------- */
         let activeModalAsset = null;
         let currentAssetBriefings = {}; // assetId -> briefing_data
+        window._llmProvidersCatalog = [];
+        window._llmProviderMap = {};
+        window._llmProviderStates = {};
+        window._llmClearKeyPending = false;
+
+        function populateLLMProviderSelect(providers, selectedId) {
+            const sel = document.getElementById('llmProvider');
+            if (!sel || !Array.isArray(providers) || providers.length === 0) return;
+            const grouped = {};
+            providers.forEach(p => {
+                const g = p.group || 'Providers';
+                if (!grouped[g]) grouped[g] = [];
+                grouped[g].push(p);
+            });
+            sel.innerHTML = '';
+            Object.keys(grouped).forEach(groupName => {
+                const og = document.createElement('optgroup');
+                og.label = groupName;
+                grouped[groupName].forEach(p => {
+                    const opt = document.createElement('option');
+                    opt.value = p.id;
+                    const state = (window._llmProviderStates && window._llmProviderStates[p.id]) || {};
+                    const keyBadge = state.has_key ? ' [Key Saved]' : (!p.requires_api_key ? ' [No Key Required]' : '');
+                    opt.textContent = p.name + keyBadge;
+                    og.appendChild(opt);
+                });
+                sel.appendChild(og);
+            });
+            sel.value = selectedId || 'gemini';
+        }
+
+        function selectLLMModelPreset(modelId) {
+            const inp = document.getElementById('llmModel');
+            if (inp) {
+                inp.value = modelId;
+                inp.focus();
+            }
+            renderLLMModelPresets(document.getElementById('llmProvider').value, modelId);
+        }
+
+        function renderLLMModelPresets(providerId, activeModel) {
+            const container = document.getElementById('llmModelPresets');
+            if (!container) return;
+            const meta = window._llmProviderMap[providerId];
+            if (!meta || !Array.isArray(meta.models)) {
+                container.innerHTML = '';
+                return;
+            }
+            container.innerHTML = '';
+            meta.models.forEach(m => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                const isSelected = (activeModel || '').trim() === m;
+                btn.style.cssText = isSelected
+                    ? 'padding: 4px 9px; font-size: 11px; font-family: monospace; border-radius: 6px; cursor: pointer; background: rgba(0, 229, 255, 0.18); border: 1px solid var(--accent-cyan); color: var(--accent-cyan); font-weight: 600;'
+                    : 'padding: 4px 9px; font-size: 11px; font-family: monospace; border-radius: 6px; cursor: pointer; background: rgba(255, 255, 255, 0.04); border: 1px solid var(--border); color: var(--text-secondary);';
+                btn.textContent = m;
+                btn.title = 'Use model: ' + m;
+                btn.onclick = () => selectLLMModelPreset(m);
+                container.appendChild(btn);
+            });
+        }
+
+        function applyLLMProviderUI(providerId, opts) {
+            const o = opts || {};
+            const meta = window._llmProviderMap[providerId];
+            const state = (window._llmProviderStates && window._llmProviderStates[providerId]) || {};
+            window._llmClearKeyPending = false;
+
+            const descEl = document.getElementById('llmProviderDesc');
+            const modelLabelEl = document.getElementById('llmModelLabel');
+            const modelInput = document.getElementById('llmModel');
+            const baseUrlLabel = document.getElementById('llmBaseUrlLabel');
+            const baseUrlBadge = document.getElementById('llmBaseUrlBadge');
+            const baseUrlInput = document.getElementById('llmBaseUrl');
+            const apiVerGroup = document.getElementById('llmApiVersionGroup');
+            const apiVerInput = document.getElementById('llmApiVersion');
+            const keyLabel = document.getElementById('llmApiKeyLabel');
+            const keyInput = document.getElementById('llmApiKey');
+            const keyHint = document.getElementById('llmApiKeyHint');
+            const clearBtn = document.getElementById('btnClearLLMKey');
+
+            if (meta) {
+                if (descEl) descEl.textContent = meta.description || '';
+                if (modelLabelEl) modelLabelEl.textContent = meta.model_label || 'Model ID';
+                const resolvedModel = (o.model !== undefined && o.model !== '') ? o.model : (state.model || meta.default_model || '');
+                if (modelInput) {
+                    modelInput.value = resolvedModel;
+                    modelInput.placeholder = 'e.g., ' + (meta.default_model || '');
+                }
+                renderLLMModelPresets(providerId, resolvedModel);
+
+                if (baseUrlLabel) {
+                    baseUrlLabel.textContent = meta.requires_base_url
+                        ? 'API Endpoint / Base URL (Required)'
+                        : 'API Base URL (Optional Override)';
+                }
+                if (baseUrlBadge) {
+                    baseUrlBadge.textContent = meta.requires_base_url
+                        ? 'Default: ' + (meta.default_base_url || '')
+                        : 'Official endpoint used if blank';
+                }
+                if (baseUrlInput) {
+                    baseUrlInput.placeholder = meta.default_base_url || 'https://...';
+                    const resolvedUrl = (o.base_url !== undefined) ? o.base_url : (state.base_url || (meta.requires_base_url ? (meta.default_base_url || '') : ''));
+                    baseUrlInput.value = resolvedUrl;
+                }
+                if (apiVerGroup) {
+                    apiVerGroup.style.display = meta.requires_api_version ? 'block' : 'none';
+                }
+                if (apiVerInput && o.api_version) {
+                    apiVerInput.value = o.api_version;
+                } else if (apiVerInput && meta.default_api_version && !apiVerInput.value) {
+                    apiVerInput.value = meta.default_api_version;
+                }
+
+                if (keyLabel) keyLabel.textContent = meta.key_label || 'API Key';
+                if (keyHint) keyHint.textContent = meta.key_hint || 'Stored securely per provider on the server side.';
+
+                const hasKey = (o.has_key !== undefined) ? o.has_key : !!state.has_key;
+                const maskedKey = (o.masked_key !== undefined) ? o.masked_key : (state.masked_key || '');
+                if (keyInput) {
+                    if (hasKey && maskedKey) {
+                        keyInput.value = maskedKey;
+                        keyInput.placeholder = 'Saved: ' + maskedKey + ' (leave unchanged or enter new key)';
+                    } else {
+                        keyInput.value = '';
+                        keyInput.placeholder = meta.key_placeholder || 'Enter API key...';
+                    }
+                }
+                if (clearBtn) {
+                    clearBtn.style.display = hasKey ? 'inline-block' : 'none';
+                }
+            }
+            const resBox = document.getElementById('llmTestResultBox');
+            if (resBox && !o.preserveTestBox) resBox.style.display = 'none';
+        }
+
+        function onLLMProviderChange() {
+            const providerId = document.getElementById('llmProvider').value;
+            applyLLMProviderUI(providerId, { preserveTestBox: false });
+            updateLLMBadge(document.getElementById('llmEnabled').checked);
+        }
+
+        function clearCurrentLLMKey() {
+            window._llmClearKeyPending = true;
+            const keyInput = document.getElementById('llmApiKey');
+            const clearBtn = document.getElementById('btnClearLLMKey');
+            if (keyInput) {
+                keyInput.value = '';
+                keyInput.placeholder = 'Key will be cleared when you click Save Settings';
+            }
+            if (clearBtn) clearBtn.style.display = 'none';
+            showToast('API key marked for removal. Click Save Settings to apply.', 'info');
+        }
 
         async function fetchLLMSettings() {
             try {
                 const res = await apiFetch('/api/llm/config');
                 if (!res.ok) return;
                 const data = await res.json();
-                
+
+                if (Array.isArray(data.providers) && data.providers.length > 0) {
+                    window._llmProvidersCatalog = data.providers;
+                    window._llmProviderMap = {};
+                    data.providers.forEach(p => { window._llmProviderMap[p.id] = p; });
+                }
+                window._llmProviderStates = data.provider_states || {};
+
+                const activeProvider = data.provider || 'gemini';
+                populateLLMProviderSelect(window._llmProvidersCatalog, activeProvider);
+
                 document.getElementById('llmEnabled').checked = !!data.enabled;
-                document.getElementById('llmProvider').value = data.provider || 'gemini';
-                document.getElementById('llmModel').value = data.model || 'gemini-2.5-flash';
-                
+                document.getElementById('llmProvider').value = activeProvider;
+
+                applyLLMProviderUI(activeProvider, {
+                    model: data.model || '',
+                    base_url: data.base_url || '',
+                    api_version: data.api_version || '2024-10-21',
+                    has_key: !!data.has_key,
+                    masked_key: data.masked_key || '',
+                    preserveTestBox: true,
+                });
+
                 const temp = (data.temperature !== undefined) ? data.temperature : 0.2;
                 document.getElementById('llmTemperature').value = temp;
                 document.getElementById('tempValDisplay').innerText = parseFloat(temp).toFixed(2);
@@ -13286,7 +13316,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 if (data.rate_status) {
                     updateRateLimiterUI(data.rate_status);
                 }
-                
+
                 if (data.default_analyst_prompt !== undefined) {
                     window._defaultAnalystPrompt = data.default_analyst_prompt;
                 }
@@ -13294,15 +13324,6 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 if (promptEl) {
                     promptEl.value = (data.analyst_prompt !== undefined) ? data.analyst_prompt : (data.default_analyst_prompt || '');
                     updatePromptMetrics();
-                }
-
-                const keyInput = document.getElementById('llmApiKey');
-                if (data.has_key) {
-                    keyInput.value = data.masked_key;
-                    keyInput.placeholder = 'Saved: ' + data.masked_key;
-                } else {
-                    keyInput.value = '';
-                    keyInput.placeholder = 'Paste AIzaSy... API key here';
                 }
 
                 updateLLMBadge(data.enabled);
@@ -13346,9 +13367,15 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         function updateLLMBadge(enabled) {
             const badge = document.getElementById('llmStatusBadge');
             if (!badge) return;
+            const provEl = document.getElementById('llmProvider');
+            const modelEl = document.getElementById('llmModel');
+            const pid = provEl ? provEl.value : 'gemini';
+            const meta = window._llmProviderMap[pid];
+            const pname = meta ? meta.name.split(' (')[0] : pid;
+            const mname = modelEl ? modelEl.value.trim() : '';
             if (enabled) {
                 badge.className = 'status-pill pill-compliant';
-                badge.innerHTML = '&#10004; LLM Active (Online Reporting)';
+                badge.innerHTML = '&#10004; LLM Active (' + escapeHtml(pname) + (mname ? ' &bull; ' + escapeHtml(mname) : '') + ')';
             } else {
                 badge.className = 'status-pill pill-transitional';
                 badge.innerHTML = '&#9888; LLM Disabled (Local Rule Template)';
@@ -13369,10 +13396,14 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const btn = document.getElementById('btnTestLLM');
             const icon = document.getElementById('btnTestLLMIcon');
             const resultBox = document.getElementById('llmTestResultBox');
-            
+
             const provider = document.getElementById('llmProvider').value;
             const model = document.getElementById('llmModel').value.trim();
             const apiKey = document.getElementById('llmApiKey').value.trim();
+            const baseUrlEl = document.getElementById('llmBaseUrl');
+            const baseUrl = baseUrlEl ? baseUrlEl.value.trim() : '';
+            const apiVerEl = document.getElementById('llmApiVersion');
+            const apiVersion = apiVerEl ? apiVerEl.value.trim() : '';
 
             btn.disabled = true;
             icon.innerText = '⏳';
@@ -13386,10 +13417,16 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 const res = await apiFetch('/api/llm/test', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ provider, model, api_key: apiKey })
+                    body: JSON.stringify({
+                        provider,
+                        model,
+                        api_key: apiKey,
+                        base_url: baseUrl,
+                        api_version: apiVersion
+                    })
                 });
                 const data = await res.json();
-                
+
                 if (res.ok && data.success) {
                     resultBox.style.background = 'rgba(48, 209, 88, 0.12)';
                     resultBox.style.border = '1px solid rgba(48, 209, 88, 0.4)';
@@ -13417,6 +13454,10 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const provider = document.getElementById('llmProvider').value;
             const model = document.getElementById('llmModel').value.trim();
             const apiKey = document.getElementById('llmApiKey').value.trim();
+            const baseUrlEl = document.getElementById('llmBaseUrl');
+            const baseUrl = baseUrlEl ? baseUrlEl.value.trim() : '';
+            const apiVerEl = document.getElementById('llmApiVersion');
+            const apiVersion = apiVerEl ? apiVerEl.value.trim() : '';
             const temperature = parseFloat(document.getElementById('llmTemperature').value) || 0.2;
             const maxRpm = parseInt(document.getElementById('llmMaxRpm').value, 10) || 10;
             const maxConcurrency = parseInt(document.getElementById('llmMaxConcurrency').value, 10) || 2;
@@ -13430,6 +13471,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     provider,
                     model,
                     api_key: apiKey,
+                    clear_api_key: !!window._llmClearKeyPending,
+                    base_url: baseUrl,
+                    api_version: apiVersion,
                     temperature,
                     max_rpm: maxRpm,
                     max_concurrency: maxConcurrency,
@@ -13446,6 +13490,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 });
                 const data = await res.json();
                 if (res.ok) {
+                    window._llmClearKeyPending = false;
                     showNotice('Success', 'LLM and Analyst Queue settings saved successfully.', '<span style="font-size:38px; color:#4cd964;">&#10004;</span>');
                     fetchLLMSettings();
                 } else {
@@ -15980,22 +16025,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         elif path == "/api/llm/config":
-            k = LLM_CONFIG.get("api_key", "")
-            masked = (k[:6] + "..." + k[-4:]) if len(k) >= 10 else ("***" if k else "")
-            cfg_public = {
-                "enabled": LLM_CONFIG.get("enabled", False),
-                "provider": LLM_CONFIG.get("provider", "gemini"),
-                "model": LLM_CONFIG.get("model", "gemini-2.5-flash"),
-                "temperature": LLM_CONFIG.get("temperature", 0.2),
-                "max_rpm": LLM_CONFIG.get("max_rpm", 10),
-                "max_concurrency": LLM_CONFIG.get("max_concurrency", 2),
-                "min_interval_seconds": LLM_CONFIG.get("min_interval_seconds", 1.5),
-                "analyst_prompt": LLM_CONFIG.get("analyst_prompt", DEFAULT_ANALYST_PROMPT),
-                "default_analyst_prompt": DEFAULT_ANALYST_PROMPT,
-                "has_key": bool(k),
-                "masked_key": masked,
-                "rate_status": LLM_RATE_LIMITER.get_status()
-            }
+            cfg_public = _build_public_llm_config(LLM_CONFIG)
             res_bytes = json.dumps(cfg_public, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -16469,9 +16499,35 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
 
         elif path == "/api/llm/config":
             enabled = bool(payload.get("enabled", False))
-            provider = payload.get("provider", "gemini").strip()
-            model = payload.get("model", "gemini-2.5-flash").strip()
-            new_key = payload.get("api_key", "").strip()
+            raw_provider = str(payload.get("provider", "gemini")).strip().lower()
+            if raw_provider not in llm_providers.PROVIDER_META_MAP:
+                err_bytes = json.dumps({"error": f"Unsupported LLM provider: {raw_provider}"}).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(err_bytes)))
+                self.end_headers()
+                self.wfile.write(err_bytes)
+                return
+
+            meta = llm_providers.get_provider_meta(raw_provider)
+            provider = meta["id"]
+            model = str(payload.get("model", "")).strip() or meta["default_model"]
+            new_key = str(payload.get("api_key", "")).strip()
+            clear_key = bool(payload.get("clear_api_key", False))
+            raw_base_url = str(payload.get("base_url", "")).strip()
+            api_version = str(payload.get("api_version", "")).strip() or meta.get("default_api_version", "2024-10-21")
+
+            try:
+                base_url = llm_providers.validate_llm_base_url(raw_base_url) if raw_base_url else ""
+            except ValueError as url_err:
+                err_bytes = json.dumps({"error": str(url_err)}).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(err_bytes)))
+                self.end_headers()
+                self.wfile.write(err_bytes)
+                return
+
             try:
                 temperature = float(payload.get("temperature", 0.2))
             except Exception:
@@ -16492,43 +16548,43 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             except Exception:
                 min_interval = 1.5
 
+            if not isinstance(LLM_CONFIG.get("provider_keys"), dict):
+                LLM_CONFIG["provider_keys"] = {}
+            if not isinstance(LLM_CONFIG.get("provider_base_urls"), dict):
+                LLM_CONFIG["provider_base_urls"] = {}
+            if not isinstance(LLM_CONFIG.get("provider_models"), dict):
+                LLM_CONFIG["provider_models"] = {}
+
             LLM_CONFIG["enabled"] = enabled
             LLM_CONFIG["provider"] = provider
             LLM_CONFIG["model"] = model
+            LLM_CONFIG["base_url"] = base_url
+            LLM_CONFIG["api_version"] = api_version
             LLM_CONFIG["temperature"] = max(0.0, min(1.0, temperature))
             LLM_CONFIG["max_rpm"] = max_rpm
             LLM_CONFIG["max_concurrency"] = max_concurrency
             LLM_CONFIG["min_interval_seconds"] = min_interval
+            LLM_CONFIG["provider_models"][provider] = model
+            LLM_CONFIG["provider_base_urls"][provider] = base_url
 
             if "analyst_prompt" in payload:
                 prompt_val = str(payload.get("analyst_prompt", "")).strip()
                 LLM_CONFIG["analyst_prompt"] = prompt_val if prompt_val else DEFAULT_ANALYST_PROMPT
 
-            if new_key and not "..." in new_key:
-                LLM_CONFIG["api_key"] = new_key
-            elif "api_key" in payload and new_key == "":
-                LLM_CONFIG["api_key"] = ""
+            if clear_key:
+                LLM_CONFIG["provider_keys"][provider] = ""
+            elif new_key and "..." not in new_key and new_key != "***":
+                LLM_CONFIG["provider_keys"][provider] = new_key
+
+            LLM_CONFIG["api_key"] = LLM_CONFIG["provider_keys"].get(provider, "")
+            LLM_BRIEFING_CACHE.clear()
 
             save_llm_config(LLM_CONFIG)
             LLM_RATE_LIMITER.update_limits(max_rpm, max_concurrency, min_interval)
 
-            k = LLM_CONFIG.get("api_key", "")
-            masked = (k[:6] + "..." + k[-4:]) if len(k) >= 10 else ("***" if k else "")
             res_bytes = json.dumps({
                 "status": "saved",
-                "config": {
-                    "enabled": LLM_CONFIG["enabled"],
-                    "provider": LLM_CONFIG["provider"],
-                    "model": LLM_CONFIG["model"],
-                    "temperature": LLM_CONFIG["temperature"],
-                    "max_rpm": LLM_CONFIG["max_rpm"],
-                    "max_concurrency": LLM_CONFIG["max_concurrency"],
-                    "min_interval_seconds": LLM_CONFIG["min_interval_seconds"],
-                    "analyst_prompt": LLM_CONFIG.get("analyst_prompt", DEFAULT_ANALYST_PROMPT),
-                    "has_key": bool(k),
-                    "masked_key": masked,
-                    "rate_status": LLM_RATE_LIMITER.get_status()
-                }
+                "config": _build_public_llm_config(LLM_CONFIG)
             }, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -16538,17 +16594,49 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         elif path == "/api/llm/test":
-            test_provider_name = payload.get("provider") or LLM_CONFIG.get("provider", "gemini")
-            test_model = payload.get("model") or LLM_CONFIG.get("model", "gemini-2.5-flash")
-            test_key = payload.get("api_key", "").strip()
-            if not test_key or "..." in test_key:
-                test_key = LLM_CONFIG.get("api_key", "")
+            test_provider_name = str(payload.get("provider") or LLM_CONFIG.get("provider", "gemini")).strip().lower()
+            if test_provider_name not in llm_providers.PROVIDER_META_MAP:
+                err_bytes = json.dumps({"success": False, "message": f"Unsupported LLM provider: {test_provider_name}"}).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(err_bytes)))
+                self.end_headers()
+                self.wfile.write(err_bytes)
+                return
+
+            meta = llm_providers.get_provider_meta(test_provider_name)
+            test_model = str(payload.get("model") or "").strip() or meta["default_model"]
+            test_key = str(payload.get("api_key", "")).strip()
+            pkeys = LLM_CONFIG.get("provider_keys") if isinstance(LLM_CONFIG.get("provider_keys"), dict) else {}
+            if not test_key or "..." in test_key or test_key == "***":
+                test_key = pkeys.get(test_provider_name, "")
+                if not test_key and test_provider_name == (LLM_CONFIG.get("provider") or "gemini").strip().lower():
+                    test_key = LLM_CONFIG.get("api_key", "")
+
+            raw_base_url = str(payload.get("base_url", "")).strip()
+            if not raw_base_url:
+                purls = LLM_CONFIG.get("provider_base_urls") if isinstance(LLM_CONFIG.get("provider_base_urls"), dict) else {}
+                raw_base_url = purls.get(test_provider_name, "")
+            test_api_version = str(payload.get("api_version", "")).strip() or LLM_CONFIG.get("api_version") or meta.get("default_api_version", "2024-10-21")
+
+            try:
+                test_base_url = llm_providers.validate_llm_base_url(raw_base_url) if raw_base_url else ""
+            except ValueError as url_err:
+                err_bytes = json.dumps({"success": False, "message": str(url_err), "model": test_model, "provider": test_provider_name}).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(err_bytes)))
+                self.end_headers()
+                self.wfile.write(err_bytes)
+                return
 
             temp_cfg = {
                 "provider": test_provider_name,
                 "model": test_model,
                 "api_key": test_key,
-                "temperature": 0.0
+                "base_url": test_base_url,
+                "api_version": test_api_version,
+                "temperature": 0.0,
             }
             prov = get_llm_provider(temp_cfg)
             result = prov.test_connection()
@@ -16872,7 +16960,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             fallback_note = None
             provider = get_llm_provider()
 
-            if LLM_CONFIG.get("enabled") and LLM_CONFIG.get("api_key"):
+            if LLM_CONFIG.get("enabled") and provider.is_ready():
                 try:
                     briefing = provider.generate_briefing(deterministic_input)
                     is_llm = True
@@ -16885,8 +16973,8 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
 
             trace_seal = generate_traceability_record(
                 deterministic_input=deterministic_input,
-                provider_name=LLM_CONFIG.get("provider", "gemini"),
-                model_name=LLM_CONFIG.get("model", "gemini-2.5-flash"),
+                provider_name=provider.provider_name,
+                model_name=provider.model,
                 temperature=LLM_CONFIG.get("temperature", 0.2),
                 is_llm=is_llm,
                 fallback_note=fallback_note

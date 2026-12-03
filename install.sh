@@ -213,6 +213,7 @@ CORE_MODULES=(
   "crypto_profiles.py"
   "crypto_risk_model.py"
   "kek_providers.py"
+  "llm_providers.py"
   "token_manager.py"
   "cert_manager.py"
   "mldsa_ca.py"
