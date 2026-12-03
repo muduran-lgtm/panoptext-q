@@ -2431,24 +2431,40 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
                 c_val = comp.get("value") or "-"
                 c_exp = comp.get("explanation") or ""
 
+                val_lines = wrap_pdf_multiline(f"Deger: {c_val}", width=96)
                 exp_lines = wrap_pdf_multiline(f"Gerekce: {c_exp}", width=94)
-                comp_h = 24 + (len(exp_lines) * 9.0)
+                comp_h = 16 + (len(val_lines) * 9.0) + (len(exp_lines) * 9.0) + 4
 
                 ensure_space(comp_h + 4, asset_label=target)
 
-                c_stat_r, c_stat_g, c_stat_b = (0.85, 0.25, 0.15) if comp.get("status") == "DANGER" else ((0.85, 0.55, 0.1) if comp.get("status") == "WARNING" else (0.15, 0.6, 0.25))
-                pdf.draw_rect(40, curr_y - comp_h, 515, comp_h, 0.99, 0.99, 1.0, 0.88, 0.9, 0.93, line_width=0.6)
+                if comp.get("status") == "DANGER":
+                    c_stat_r, c_stat_g, c_stat_b = 0.85, 0.22, 0.15
+                    c_bg_r, c_bg_g, c_bg_b = 1.0, 0.96, 0.96
+                    c_bd_r, c_bd_g, c_bd_b = 0.92, 0.45, 0.40
+                elif comp.get("status") == "WARNING":
+                    c_stat_r, c_stat_g, c_stat_b = 0.82, 0.48, 0.05
+                    c_bg_r, c_bg_g, c_bg_b = 1.0, 0.98, 0.94
+                    c_bd_r, c_bd_g, c_bd_b = 0.92, 0.68, 0.30
+                else:
+                    c_stat_r, c_stat_g, c_stat_b = 0.12, 0.58, 0.24
+                    c_bg_r, c_bg_g, c_bg_b = 0.95, 0.99, 0.96
+                    c_bd_r, c_bd_g, c_bd_b = 0.35, 0.78, 0.45
 
-                pdf.draw_text(46, curr_y - 9, f"{c_title}", font="F2", size=7.5, r=0.1, g=0.15, b=0.25)
-                pdf.draw_text(240, curr_y - 9, f"[{c_status}]  -  {c_cat}", font="F1", size=7.0, r=c_stat_r, g=c_stat_g, b=c_stat_b)
-                pdf.draw_text(470, curr_y - 9, f"{c_pts_str}", font="F2", size=7.5, r=c_stat_r, g=c_stat_g, b=c_stat_b)
+                pdf.draw_rect(40, curr_y - comp_h, 515, comp_h, c_bg_r, c_bg_g, c_bg_b, c_bd_r, c_bd_g, c_bd_b, line_width=0.7)
+                pdf.draw_rect(40, curr_y - comp_h, 3.5, comp_h, c_stat_r, c_stat_g, c_stat_b)
 
-                pdf.draw_text(46, curr_y - 18, f"Deger: {c_val}", font="F1", size=7.0, r=0.25, g=0.25, b=0.25)
+                pdf.draw_text(48, curr_y - 10, f"{c_title}", font="F2", size=7.5, r=0.1, g=0.15, b=0.25)
+                pdf.draw_text(225, curr_y - 10, f"[{c_status}] - {c_cat}", font="F2", size=6.8, r=c_stat_r, g=c_stat_g, b=c_stat_b)
+                pdf.draw_text(482, curr_y - 10, f"{c_pts_str}", font="F2", size=7.5, r=c_stat_r, g=c_stat_g, b=c_stat_b)
 
-                ey = curr_y - 27
+                vy = curr_y - 19
+                for vl in val_lines:
+                    pdf.draw_text(48, vy, vl, font="F1", size=7.0, r=0.2, g=0.22, b=0.28)
+                    vy -= 9.0
+
                 for el in exp_lines:
-                    pdf.draw_text(46, ey, el, font="F1", size=6.8, r=0.35, g=0.35, b=0.4)
-                    ey -= 9.0
+                    pdf.draw_text(48, vy, el, font="F1", size=6.8, r=0.35, g=0.35, b=0.4)
+                    vy -= 9.0
 
                 curr_y -= (comp_h + 4)
 
@@ -10304,6 +10320,16 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     <span>Yapay Zeka (AI) analizi yalnızca <strong>"BELİRSİZ: Analist İncelemesi Gerektirir"</strong> durumundaki bulgular için sınırlandırılmıştır. Bu bulgunun protokol ve şifreleme imzası deterministik motor tarafından doğrulanmıştır.</span>
                 </div>
             </div>
+
+            <!-- Tekil Bulgu PDF İndirme & Modal Alt Çubuğu -->
+            <div style="margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px;">
+                <button type="button" id="btnDownloadSinglePdf" class="btn-preset" style="padding: 9px 18px; font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 8px; border-color: rgba(255, 149, 0, 0.55); color: #ff9f0a; background: rgba(255, 149, 0, 0.12); cursor: pointer; border-radius: 8px;" onclick="exportSingleFindingPdf()" title="Bu bulgunun renkli detaylı denetim raporunu PDF olarak indir">
+                    <span>&#128196;</span> Bu Bulguyu PDF Olarak İndir
+                </button>
+                <button type="button" class="btn-preset" style="padding: 9px 16px; font-size: 13px; border-radius: 8px; cursor: pointer;" onclick="closeModalDirect()">
+                    Kapat
+                </button>
+            </div>
         </div>
     </div>
 
@@ -13264,6 +13290,62 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         /* ---------------------------------------------------- */
+        /* Tekil Bulgu Detay PDF İndirme Fonksiyonu             */
+        /* ---------------------------------------------------- */
+        async function exportSingleFindingPdf() {
+            if (!activeModalAsset || !activeModalAsset.id) {
+                showToast('İndirilecek aktif bulgu seçili değil.', 'warning');
+                return;
+            }
+            const btn = document.getElementById('btnDownloadSinglePdf');
+            const origHtml = btn ? btn.innerHTML : '';
+            if (btn) {
+                btn.disabled = true;
+                btn.style.opacity = '0.7';
+                btn.innerHTML = '<span>&#8987;</span> PDF Hazırlanıyor...';
+            }
+            showToast(`${activeModalAsset.target || activeModalAsset.id} için PDF raporu hazırlanıyor...`, 'info');
+
+            try {
+                const assetIdParam = encodeURIComponent(activeModalAsset.id);
+                const res = await apiFetch(`/api/export/pdf?asset_id=${assetIdParam}&t=${Date.now()}`);
+                if (!res.ok) {
+                    let errMsg = `Sunucu hatası (HTTP ${res.status})`;
+                    try {
+                        const errData = await res.json();
+                        if (errData.error) errMsg = errData.error;
+                    } catch (_) {}
+                    showNotice('Hata', errMsg);
+                    return;
+                }
+                const blob = await res.blob();
+                const blobUrl = window.URL.createObjectURL(blob);
+                const safeTarget = String(activeModalAsset.target || activeModalAsset.id).replace(/[^A-Za-z0-9._-]+/g, '_');
+                const nowStr = new Date().toISOString().slice(0, 10);
+                const link = document.createElement('a');
+                link.style.display = 'none';
+                link.href = blobUrl;
+                link.download = `PanoptextQ_Bulgu_${safeTarget}_${nowStr}.pdf`;
+                document.body.appendChild(link);
+                link.click();
+                setTimeout(() => {
+                    document.body.removeChild(link);
+                    window.URL.revokeObjectURL(blobUrl);
+                }, 4000);
+                showToast('Tekil bulgu PDF raporu başarıyla indirildi.', 'success');
+            } catch (err) {
+                console.error('Single finding PDF export error:', err);
+                showNotice('İndirme Hatası', 'Tekil bulgu PDF indirilirken bir ağ hatası oluştu: ' + (err.message || err));
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.style.opacity = '1';
+                    btn.innerHTML = origHtml;
+                }
+            }
+        }
+
+        /* ---------------------------------------------------- */
         /* Standart CBOM (CycloneDX JSON) Dışa Aktarma Fonk.     */
         /* ---------------------------------------------------- */
         async function exportFindingsCbom() {
@@ -16061,9 +16143,40 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             try:
                 token, sess = get_session_from_headers(self.headers)
                 auditor = sess.get("username", "admin") if sess else "admin"
-                pdf_bytes = generate_pdf_findings_report(SCANNED_ASSETS, auditor=auditor, template_config=PDF_TEMPLATE_CONFIG)
+                qs = urllib.parse.parse_qs(parsed.query)
+                req_asset_id = (qs.get("asset_id") or [""])[0].strip()
+                req_target = (qs.get("target") or [""])[0].strip()
+
                 now_str = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
-                filename = f"PanoptextQ_Findings_Report_{now_str}.pdf"
+                if req_asset_id or req_target:
+                    matched = None
+                    for a in SCANNED_ASSETS:
+                        if req_asset_id and str(a.get("id", "")) == req_asset_id:
+                            matched = a
+                            break
+                        if req_target and str(a.get("target", "")) == req_target:
+                            matched = a
+                            break
+                    if matched is None:
+                        err_msg = json.dumps({"error": "İstenen bulgu envanterde bulunamadı."}).encode("utf-8")
+                        self.send_response(404)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Content-Length", str(len(err_msg)))
+                        self.end_headers()
+                        self.wfile.write(err_msg)
+                        self.wfile.flush()
+                        return
+
+                    single_tpl = dict(PDF_TEMPLATE_CONFIG)
+                    single_tpl["show_kpi_summary"] = False
+                    target_disp = str(matched.get("target") or matched.get("id") or "finding")
+                    single_tpl["report_subtitle"] = f"Tekil Bulgu Detay Raporu - {target_disp}"
+                    pdf_bytes = generate_pdf_findings_report([matched], auditor=auditor, template_config=single_tpl)
+                    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", target_disp).strip("_") or "finding"
+                    filename = f"PanoptextQ_Bulgu_{safe_name}_{now_str}.pdf"
+                else:
+                    pdf_bytes = generate_pdf_findings_report(SCANNED_ASSETS, auditor=auditor, template_config=PDF_TEMPLATE_CONFIG)
+                    filename = f"PanoptextQ_Findings_Report_{now_str}.pdf"
 
                 self.send_response(200)
                 self.send_header("Content-Type", "application/pdf")
