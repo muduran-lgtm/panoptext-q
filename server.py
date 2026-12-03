@@ -1601,8 +1601,6 @@ class SyslogForwarder:
     @staticmethod
     def send(event_type: str, message: str, severity: int = 6):
         """severity: 3=Error, 4=Warning, 5=Notice, 6=Info"""
-        if not license_manager.is_license_active() and event_type not in ["LICENSE_ACTIVATED"]:
-            return
         if not SYSLOG_CONFIG.get("enabled"):
             return
 
@@ -6146,8 +6144,6 @@ def execute_scan_task(task, is_resumed=False):
 def scheduler_worker():
     while True:
         time.sleep(5)
-        if not license_manager.is_license_active():
-            continue  # Do not run tasks when unlicensed
         now_ts = time.time()
         for task in SCHEDULED_TASKS:
             if task.get("passive_sniffing"):
@@ -8459,9 +8455,6 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     <div class="nav-subitem" id="nav-pdf-template" onclick="switchView('pdf-template')">
                         <span>PDF Report Template</span>
                     </div>
-                    <div class="nav-subitem" id="nav-license-settings" onclick="switchView('license-settings')">
-                        <span>License Management</span>
-                    </div>
                     <div class="nav-subitem" id="nav-settings" onclick="switchView('settings')">
                         <span>General Parameters</span>
                     </div>
@@ -8490,7 +8483,6 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             <div style="display: flex; align-items: center; gap: 6px; background: rgba(0, 229, 255, 0.08); border: 1px solid rgba(0, 229, 255, 0.25); padding: 5px 10px; border-radius: 6px;">
                 <span style="font-size: 11px; color: var(--accent-cyan); font-weight: 600;">🔒 TLS 1.3 + X25519MLKEM768</span>
             </div>
-            <span id="headerLicenseBadge" class="status-pill pill-critical" style="cursor: pointer; font-size: 11px; padding: 4px 10px;" onclick="switchView('license-settings')">&#128274; Unlicensed</span>
             <!-- Circular User Avatar & Dropdown Menu -->
             <div class="user-menu-wrapper" id="userMenuWrapper">
                 <button type="button" class="user-avatar-btn" id="userAvatarBtn" onclick="toggleUserDropdown(event)" title="User Menu" aria-haspopup="true" aria-expanded="false">
@@ -10072,156 +10064,6 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             </div>
         </div>
 
-        <!-- VIEW: LICENSE MANAGEMENT & ACTIVATION -->
-        <div id="view-license-settings" class="view-panel">
-            <div class="scan-box" style="padding: 24px;">
-                <div class="scan-header" style="margin-bottom: 20px;">
-                    <div>
-                        <h2 style="font-size: 18px; color: #fff; margin: 0 0 6px 0; display: flex; align-items: center; gap: 8px;">
-                            <span>&#128273;</span> License &amp; Subscription Management
-                        </h2>
-                        <p style="font-size: 13px; color: var(--text-secondary); margin: 0;">
-                            Manage and activate the hardware-locked (Node-Locked) license status of the Panoptext.Q platform via Keygen.sh.
-                        </p>
-                    </div>
-                    <div style="display: flex; align-items: center; gap: 10px;">
-                        <span id="licenseStatusBadge" class="status-pill pill-critical">&#128274; Unlicensed (System Locked)</span>
-                    </div>
-                </div>
-
-                <!-- Unlicensed Warning Banner -->
-                <div id="licenseLockoutBanner" style="display: none; background: rgba(255, 69, 58, 0.12); border: 1px solid rgba(255, 69, 58, 0.4); border-radius: 10px; padding: 16px 20px; margin-bottom: 24px;">
-                    <div style="display: flex; align-items: flex-start; gap: 14px;">
-                        <div style="font-size: 26px; line-height: 1;">&#9888;</div>
-                        <div>
-                            <strong style="color: #ff6b64; font-size: 14.5px; display: block; margin-bottom: 4px;">System Locked &mdash; No Active License Found</strong>
-                            <span style="font-size: 12.5px; color: #ffb4ab; line-height: 1.5; display: block;">
-                                Panoptext.Q network scanning engines, RIPE RIS BGP stream, CT log listener, scheduled tasks, and Syslog forwarding have been stopped. Please enter a valid license key below to start using the platform.
-                            </span>
-                        </div>
-                    </div>
-                </div>
-
-                <div style="display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 24px; align-items: start;">
-                    <!-- Left Column: License Activation and Details Form -->
-                    <div style="display: flex; flex-direction: column; gap: 20px;">
-                        
-                        <!-- Hardware Fingerprint Card -->
-                        <div style="background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; padding: 22px;">
-                            <h3 style="font-size: 15px; color: #fff; margin-top: 0; margin-bottom: 8px; display: flex; align-items: center; gap: 8px;">
-                                <span>&#128187;</span> Server Hardware Fingerprint
-                            </h3>
-                            <p style="font-size: 12px; color: var(--text-secondary); margin-top: 0; margin-bottom: 14px;">
-                                This is the unique node identifier derived from this system's motherboard, CPU, and OS identity. The license key is locked to this identifier and cannot be run on another server.
-                            </p>
-                            <div style="display: flex; gap: 10px; align-items: center;">
-                                <input type="text" id="licenseMachineFingerprint" readonly style="flex: 1; padding: 10px 14px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: var(--accent-cyan); font-size: 13.5px; font-family: monospace; font-weight: 600;" value="Loading...">
-                                <button type="button" class="btn-scan" style="padding: 10px 16px; font-size: 12.5px; white-space: nowrap;" onclick="copyMachineFingerprint()">
-                                    <span>&#128203;</span> Copy
-                                </button>
-                            </div>
-                        </div>
-
-                        <!-- Activation / Status Card -->
-                        <div style="background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; padding: 22px;">
-                            <!-- Form Shown When Unlicensed or Replacing -->
-                            <div id="licenseActivationFormSection">
-                                <h3 style="font-size: 15px; color: #fff; margin-top: 0; margin-bottom: 8px; display: flex; align-items: center; gap: 8px;">
-                                    <span>&#128271;</span> Activate License Key
-                                </h3>
-                                <p style="font-size: 12px; color: var(--text-secondary); margin-top: 0; margin-bottom: 16px;">
-                                    Enter your enterprise license key issued by Keygen.sh. Validation is performed live via the Keygen cloud API.
-                                </p>
-                                <div class="form-group" style="margin-bottom: 16px;">
-                                    <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">License Key</label>
-                                    <input type="text" id="inputLicenseKey" placeholder="e.g., KJH9-JFKV-PPYK-FRCT-AVUJ-UF9K-CHXL-KRXW" style="width: 100%; padding: 12px 14px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 14px; font-family: monospace; letter-spacing: 1px;">
-                                </div>
-                                <div style="display: flex; justify-content: flex-end; gap: 10px;">
-                                    <button type="button" id="btnActivateLicense" class="btn-scan" style="padding: 11px 24px; font-size: 13px; font-weight: 600;" onclick="handleActivateLicense()">
-                                        <span id="btnActivateLicenseIcon">&#128273;</span> Validate &amp; Activate License
-                                    </button>
-                                </div>
-                            </div>
-
-                            <!-- Active License Details (Shown When Active) -->
-                            <div id="licenseActiveDetailsSection" style="display: none;">
-                                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; border-bottom: 1px solid var(--border); padding-bottom: 12px;">
-                                    <h3 style="font-size: 15px; color: #fff; margin: 0; display: flex; align-items: center; gap: 8px;">
-                                        <span style="color: #4cd964;">&#10004;</span> Active License Details
-                                    </h3>
-                                    <button type="button" class="btn-scan" style="padding: 6px 12px; font-size: 11.5px; background: rgba(255, 69, 58, 0.1); border-color: rgba(255, 69, 58, 0.3); color: #ff6b64;" onclick="handleDeactivateLicense()">
-                                        <span>&#128274;</span> Remove License from This Server
-                                    </button>
-                                </div>
-
-                                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 16px;">
-                                    <div style="background: rgba(255,255,255,0.02); padding: 12px; border-radius: 8px; border: 1px solid var(--border);">
-                                        <span style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 2px;">License / Package Name</span>
-                                        <strong id="licDetailName" style="color: #fff; font-size: 13.5px;">-</strong>
-                                    </div>
-                                    <div style="background: rgba(255,255,255,0.02); padding: 12px; border-radius: 8px; border: 1px solid var(--border);">
-                                        <span style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 2px;">Remaining Validity</span>
-                                        <strong id="licDetailDays" style="color: var(--accent-cyan); font-size: 13.5px;">- days</strong>
-                                    </div>
-                                    <div style="background: rgba(255,255,255,0.02); padding: 12px; border-radius: 8px; border: 1px solid var(--border);">
-                                        <span style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 2px;">Expiration Date</span>
-                                        <span id="licDetailExpiry" style="color: #fff; font-size: 12.5px; font-family: monospace;">-</span>
-                                    </div>
-                                    <div style="background: rgba(255,255,255,0.02); padding: 12px; border-radius: 8px; border: 1px solid var(--border);">
-                                        <span style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 2px;">Daily Check-in Status</span>
-                                        <span id="licDetailCheckIn" style="color: #4cd964; font-size: 12px;">Up to Date</span>
-                                    </div>
-                                </div>
-
-                                <div style="background: rgba(255,255,255,0.02); padding: 10px 14px; border-radius: 8px; border: 1px solid var(--border); font-size: 12px; color: var(--text-secondary); display: flex; justify-content: space-between; align-items: center;">
-                                    <span>Registered Key: <code id="licDetailKeyMasked" style="color: #fff; margin-left: 6px;">****-****</code></span>
-                                    <button type="button" class="btn-scan" style="padding: 4px 10px; font-size: 11px;" onclick="checkLicenseNow()">
-                                        <span>&#8635;</span> Verify Now
-                                    </button>
-                                </div>
-                            </div>
-
-                            <!-- Activation / Error Notification Box -->
-                            <div id="licenseResultBox" style="display: none; margin-top: 16px; padding: 12px 14px; border-radius: 8px; font-size: 12.5px; line-height: 1.45;"></div>
-                        </div>
-                    </div>
-
-                    <!-- Right Column: Security & Licensing Principles Info Cards -->
-                    <div style="display: flex; flex-direction: column; gap: 14px;">
-                        <div class="llm-guardrail-card">
-                            <div class="llm-guardrail-icon">&#128274;</div>
-                            <div>
-                                <div class="llm-guardrail-title">Hardware-Locked (Node-Locked)</div>
-                                <div class="llm-guardrail-desc">
-                                    The license is bound to this server's unique CPU, motherboard, and system identity. Even if a virtual machine is cloned or migrated, it cannot be run a second time on different hardware.
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="llm-guardrail-card">
-                            <div class="llm-guardrail-icon">&#9729;</div>
-                            <div>
-                                <div class="llm-guardrail-title">Live Cloud Verification</div>
-                                <div class="llm-guardrail-desc">
-                                    Activation and daily check-ins are performed directly over the secure Keygen.sh REST API infrastructure. Expired or revoked licenses are locked immediately.
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="llm-guardrail-card">
-                            <div class="llm-guardrail-icon">&#9201;</div>
-                            <div>
-                                <div class="llm-guardrail-title">Full Quarantine &amp; Protection</div>
-                                <div class="llm-guardrail-desc">
-                                    Without a valid license, network scans, RIPE RIS telemetry alerts, CT certificate monitoring, and Syslog socket forwarding cannot be started.
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-
     </div>
 
     <!-- Add / Edit Network Topology Modal -->
@@ -10846,17 +10688,6 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 showLoginScreen();
                 throw new Error("Your session has expired or you are not logged in.");
             }
-            if (res.status === 403 && url !== '/api/license/status' && url !== '/api/license/activate' && url !== '/api/license/deactivate') {
-                try {
-                    const cloneRes = res.clone();
-                    const errData = await cloneRes.json();
-                    if (errData && errData.error === 'LICENSE_REQUIRED') {
-                        if (window.currentLicenseInfo) window.currentLicenseInfo.is_active = false;
-                        if (typeof updateLicenseUI === 'function') updateLicenseUI({ is_active: false, status: 'UNLICENSED' });
-                        if (typeof switchView === 'function') switchView('license-settings');
-                    }
-                } catch (e) {}
-            }
             return res;
         }
 
@@ -10915,19 +10746,13 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             if (cRole) cRole.textContent = user.role;
             updateUserAvatarUI(user);
 
-            // Query license status. If inactive, quarantine and redirect to the license view only
-            const lic = await fetchLicenseStatus();
-            if (!lic || !lic.is_active) {
-                switchView('license-settings');
-                showNotice('License Required', 'The Panoptext.Q license is not active. Security and module quarantine is enabled. Please validate your license key under Settings > License Management.', '<span style="font-size:38px; color:#ff3b30;">&#128274;</span>');
-                return;
-            }
-
             fetchInventory();
             fetchTasks();
             fetchUsers();
             fetchKMSStatus();
             fetchHndlData(false);
+            updateHndlNavBadge();
+            updateBgpNavBadge();
         }
 
         window.onLoginSuccess = onLoginSuccess;
@@ -11022,12 +10847,6 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         function switchView(viewName) {
-            // License Gatekeeper: Without an active license, only the license-settings view is permitted
-            if (window.currentLicenseInfo && !window.currentLicenseInfo.is_active && viewName !== 'license-settings') {
-                showNotice('License Required', 'System modules cannot be accessed without a valid license. Please activate your license key under Settings > License Management.', '<span style="font-size:38px; color:#ff3b30;">&#128274;</span>');
-                viewName = 'license-settings';
-            }
-
             document.querySelectorAll('.view-panel').forEach(el => el.classList.remove('active'));
             document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
             document.querySelectorAll('.nav-subitem').forEach(el => el.classList.remove('active'));
@@ -11045,7 +10864,6 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 'ct-settings': 'Panoptext.Q | CT Log & Signal Settings',
                 'syslog-settings': 'Panoptext.Q | Syslog & SIEM Integration',
                 'pdf-template': 'Panoptext.Q | PDF Report Template',
-                'license-settings': 'Panoptext.Q | License & Subscription Management',
                 'settings': 'Panoptext.Q | General Parameters'
             };
 
@@ -11055,7 +10873,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const navItem = document.getElementById(`nav-${viewName}`);
             if (navItem) navItem.classList.add('active');
 
-            if (viewName === 'user-settings' || viewName === 'kms-settings' || viewName === 'topology-settings' || viewName === 'llm-settings' || viewName === 'ct-settings' || viewName === 'bgp-settings' || viewName === 'syslog-settings' || viewName === 'pdf-template' || viewName === 'license-settings' || viewName === 'settings') {
+            if (viewName === 'user-settings' || viewName === 'kms-settings' || viewName === 'topology-settings' || viewName === 'llm-settings' || viewName === 'ct-settings' || viewName === 'bgp-settings' || viewName === 'syslog-settings' || viewName === 'pdf-template' || viewName === 'settings') {
                 const submenu = document.getElementById('navSettingsSubmenu');
                 if (submenu) submenu.classList.add('open');
                 const arrow = document.getElementById('settingsSubmenuArrow');
@@ -11077,7 +10895,6 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 else if (viewName === 'topology-settings') fetchTopology();
                 else if (viewName === 'syslog-settings') fetchSyslogSettings();
                 else if (viewName === 'pdf-template') fetchPdfTemplateSettings();
-                else if (viewName === 'license-settings') fetchLicenseStatus();
                 else if (viewName === 'llm-settings') {
                     fetchLLMSettings();
                     startRateStatusPolling();
@@ -13259,270 +13076,6 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         /* ---------------------------------------------------- */
-        /* Keygen.sh License Management & Gatekeeper Functions  */
-        /* ---------------------------------------------------- */
-        let currentLicenseInfo = null;
-        window.currentLicenseInfo = null;
-
-        function isLicenseActiveClient() {
-            return !!(window.currentLicenseInfo && window.currentLicenseInfo.is_active);
-        }
-
-        async function fetchLicenseStatus() {
-            try {
-                const res = await fetch('/api/license/status');
-                if (res.ok) {
-                    const data = await res.json();
-                    window.currentLicenseInfo = data;
-                    currentLicenseInfo = data;
-                    updateLicenseUI(data);
-                    return data;
-                }
-            } catch (e) {
-                console.error("fetchLicenseStatus error:", e);
-            }
-            return null;
-        }
-
-        function updateLicenseUI(info) {
-            if (!info) return;
-
-            const isActive = !!info.is_active;
-
-            // 1. Top Header License Badge
-            const headerBadge = document.getElementById('headerLicenseBadge');
-            if (headerBadge) {
-                if (isActive) {
-                    headerBadge.className = 'status-pill pill-secure';
-                    headerBadge.style.background = 'rgba(76, 217, 100, 0.15)';
-                    headerBadge.style.color = '#4cd964';
-                    headerBadge.style.borderColor = 'rgba(76, 217, 100, 0.3)';
-                    headerBadge.innerHTML = '&#10004; License Active (' + (info.days_remaining || 0) + ' days)';
-                } else {
-                    headerBadge.className = 'status-pill pill-critical';
-                    headerBadge.style.background = '';
-                    headerBadge.style.color = '';
-                    headerBadge.style.borderColor = '';
-                    headerBadge.innerHTML = '&#128274; Unlicensed (Locked)';
-                }
-            }
-
-            // 2. License Management Screen Status Badge
-            const statusBadge = document.getElementById('licenseStatusBadge');
-            if (statusBadge) {
-                if (isActive) {
-                    statusBadge.className = 'status-pill pill-secure';
-                    statusBadge.style.background = 'rgba(76, 217, 100, 0.15)';
-                    statusBadge.style.color = '#4cd964';
-                    statusBadge.style.borderColor = 'rgba(76, 217, 100, 0.3)';
-                    statusBadge.innerHTML = '&#10004; Active & Live Validated';
-                } else {
-                    statusBadge.className = 'status-pill pill-critical';
-                    statusBadge.style.background = '';
-                    statusBadge.style.color = '';
-                    statusBadge.style.borderColor = '';
-                    statusBadge.innerHTML = '&#128274; Unlicensed (System Locked)';
-                }
-            }
-
-            // 3. Quarantine / Lockout Warning Banner
-            const lockoutBanner = document.getElementById('licenseLockoutBanner');
-            if (lockoutBanner) {
-                lockoutBanner.style.display = isActive ? 'none' : 'block';
-            }
-
-            // 4. Hardware Fingerprint
-            const fpInput = document.getElementById('licenseMachineFingerprint');
-            if (fpInput && info.fingerprint) {
-                fpInput.value = info.fingerprint;
-            }
-
-            // 5. Form and Detail Card Visibility
-            const formSec = document.getElementById('licenseActivationFormSection');
-            const detailSec = document.getElementById('licenseActiveDetailsSection');
-            if (formSec) formSec.style.display = isActive ? 'none' : 'block';
-            if (detailSec) detailSec.style.display = isActive ? 'block' : 'none';
-
-            // 6. Active License Detail Fields
-            if (isActive) {
-                const elName = document.getElementById('licDetailName');
-                if (elName) elName.textContent = info.name || 'Panoptext.Q Enterprise';
-
-                const elDays = document.getElementById('licDetailDays');
-                if (elDays) elDays.textContent = `${info.days_remaining || 0} days`;
-
-                const elExp = document.getElementById('licDetailExpiry');
-                if (elExp) {
-                    if (info.expiry) {
-                        try {
-                            const expDate = new Date(info.expiry);
-                            elExp.textContent = expDate.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-                        } catch (_) {
-                            elExp.textContent = info.expiry;
-                        }
-                    } else {
-                        elExp.textContent = 'Perpetual';
-                    }
-                }
-
-                const elCheck = document.getElementById('licDetailCheckIn');
-                if (elCheck) {
-                    if (info.last_validated) {
-                        try {
-                            const valDate = new Date(info.last_validated);
-                            elCheck.textContent = valDate.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' (Keygen Live)';
-                        } catch (_) {
-                            elCheck.textContent = 'Up to Date';
-                        }
-                    } else {
-                        elCheck.textContent = 'Up to Date';
-                    }
-                }
-
-                const elKey = document.getElementById('licDetailKeyMasked');
-                if (elKey) {
-                    if (info.key && info.key.length >= 8) {
-                        elKey.textContent = info.key.substring(0, 4) + '-****-****-' + info.key.substring(info.key.length - 4);
-                    } else {
-                        elKey.textContent = '****-****';
-                    }
-                }
-            }
-        }
-
-        async function handleActivateLicense() {
-            const keyInput = document.getElementById('inputLicenseKey');
-            const btn = document.getElementById('btnActivateLicense');
-            const resultBox = document.getElementById('licenseResultBox');
-            const key = keyInput ? keyInput.value.trim() : '';
-
-            if (!key) {
-                if (resultBox) {
-                    resultBox.style.display = 'block';
-                    resultBox.style.background = 'rgba(255, 69, 58, 0.12)';
-                    resultBox.style.border = '1px solid rgba(255, 69, 58, 0.4)';
-                    resultBox.style.color = '#ff6b64';
-                    resultBox.innerHTML = '<strong>Error:</strong> Please enter a valid Keygen.sh license key.';
-                }
-                return;
-            }
-
-            if (btn) {
-                btn.disabled = true;
-                btn.innerHTML = '<span>⏳</span> Validating with Keygen.sh...';
-            }
-            if (resultBox) resultBox.style.display = 'none';
-
-            try {
-                const token = getStoredAuthToken();
-                const headers = { 'Content-Type': 'application/json' };
-                if (token) headers['Authorization'] = 'Bearer ' + token;
-
-                const res = await fetch('/api/license/activate', {
-                    method: 'POST',
-                    headers: headers,
-                    body: JSON.stringify({ key: key })
-                });
-                const data = await res.json();
-                if (res.ok && data.status === 'ok') {
-                    await fetchLicenseStatus();
-                    if (keyInput) keyInput.value = '';
-                    showNotice('License Activated', 'Panoptext.Q license has been validated and bound to this server. All system modules and telemetry services are now unlocked.', '<span style="font-size:38px; color:#4cd964;">&#10004;</span>');
-                    showToast('License activated successfully.', 'success');
-                    if (typeof updateHndlNavBadge === 'function') updateHndlNavBadge();
-                    if (typeof updateBgpNavBadge === 'function') updateBgpNavBadge();
-                    switchView('dashboard');
-                } else {
-                    if (resultBox) {
-                        resultBox.style.display = 'block';
-                        resultBox.style.background = 'rgba(255, 69, 58, 0.12)';
-                        resultBox.style.border = '1px solid rgba(255, 69, 58, 0.4)';
-                        resultBox.style.color = '#ff6b64';
-                        resultBox.innerHTML = `<strong>Activation Failed:</strong> ${data.error || 'License could not be validated.'}`;
-                    }
-                    showToast(data.error || 'License activation failed.', 'error');
-                }
-            } catch (err) {
-                console.error('License activation error:', err);
-                if (resultBox) {
-                    resultBox.style.display = 'block';
-                    resultBox.style.background = 'rgba(255, 69, 58, 0.12)';
-                    resultBox.style.border = '1px solid rgba(255, 69, 58, 0.4)';
-                    resultBox.style.color = '#ff6b64';
-                    resultBox.innerHTML = `<strong>Connection Error:</strong> ${err.message}`;
-                }
-            } finally {
-                if (btn) {
-                    btn.disabled = false;
-                    btn.innerHTML = '<span id="btnActivateLicenseIcon">&#128273;</span> Validate and Activate License';
-                }
-            }
-        }
-
-        async function handleDeactivateLicense() {
-            if (!confirm('Are you sure you want to remove the license from this server? The system will be quarantined and the machine record will be deleted from Keygen.sh.')) {
-                return;
-            }
-            try {
-                const token = getStoredAuthToken();
-                const headers = { 'Content-Type': 'application/json' };
-                if (token) headers['Authorization'] = 'Bearer ' + token;
-
-                const res = await fetch('/api/license/deactivate', {
-                    method: 'POST',
-                    headers: headers,
-                    body: JSON.stringify({})
-                });
-                const data = await res.json();
-                if (res.ok) {
-                    await fetchLicenseStatus();
-                    switchView('license-settings');
-                    showToast('License removed from this server. System has been quarantined.', 'warning');
-                } else {
-                    showNotice('Error', data.error || 'Failed to remove license.');
-                }
-            } catch (err) {
-                showNotice('Error', 'Request failed: ' + err.message);
-            }
-        }
-
-        function copyMachineFingerprint() {
-            const input = document.getElementById('licenseMachineFingerprint');
-            if (!input || !input.value) return;
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(input.value).then(() => {
-                    showToast('Hardware fingerprint copied to clipboard.', 'info');
-                }).catch(() => {
-                    input.select();
-                    document.execCommand('copy');
-                    showToast('Hardware fingerprint copied to clipboard.', 'info');
-                });
-            } else {
-                input.select();
-                document.execCommand('copy');
-                showToast('Hardware fingerprint copied to clipboard.', 'info');
-            }
-        }
-
-        async function checkLicenseNow() {
-            showToast('Running live Keygen.sh license check...', 'info');
-            const data = await fetchLicenseStatus();
-            if (data && data.is_active) {
-                showToast('License verified and active (' + data.days_remaining + ' days remaining).', 'success');
-            } else {
-                showToast('License could not be verified or has expired.', 'error');
-            }
-        }
-
-        window.fetchLicenseStatus = fetchLicenseStatus;
-        window.updateLicenseUI = updateLicenseUI;
-        window.handleActivateLicense = handleActivateLicense;
-        window.handleDeactivateLicense = handleDeactivateLicense;
-        window.copyMachineFingerprint = copyMachineFingerprint;
-        window.checkLicenseNow = checkLicenseNow;
-        window.isLicenseActiveClient = isLicenseActiveClient;
-
-        /* ---------------------------------------------------- */
         /* Detailed PDF Export Function (Blob & Fetch)          */
         /* ---------------------------------------------------- */
         async function exportFindingsPdf() {
@@ -15162,7 +14715,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         async function updateHndlNavBadge() {
-            if (!isLicenseActiveClient()) return;
+            if (!currentUser) return;
             try {
                 const res = await apiFetch('/api/hndl/status');
                 if (!res.ok) return;
@@ -15582,7 +15135,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         async function updateBgpNavBadge() {
-            if (!isLicenseActiveClient()) return;
+            if (!currentUser) return;
             try {
                 const res = await apiFetch('/api/bgp/status');
                 if (!res.ok) return;
@@ -16107,9 +15660,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
         async function initApp() {
             initTheme();
-            await fetchLicenseStatus();
             await checkAuth();
-            if (window.currentLicenseInfo && window.currentLicenseInfo.is_active) {
+            if (currentUser) {
                 updateHndlNavBadge();
                 updateBgpNavBadge();
             }
@@ -16156,7 +15708,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 # ---------------------------------------------------------------------------
 # HTTP Request Handler (ScannerHTTPHandler)
 # ---------------------------------------------------------------------------
-OPEN_SOURCE_MODE = os.environ.get("PANOPTEXTQ_OPEN_SOURCE_MODE", "0") == "1"
+OPEN_SOURCE_MODE = os.environ.get("PANOPTEXTQ_OPEN_SOURCE_MODE", "1") == "1"
 
 class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
