@@ -5061,7 +5061,9 @@ class PQCNetworkScanner:
                 fallback_cipher=fallback_cipher,
                 negotiated_group=negotiated_group,
                 fallback_version=lowest_fallback_version,
-                fallback_scsv=fallback_scsv
+                fallback_scsv=fallback_scsv,
+                pub_key_desc=key_desc,
+                port=port
             )
             # Update port-based prediction layer
             if port in ENTERPRISE_SERVICES:
@@ -5181,7 +5183,7 @@ class PQCNetworkScanner:
         return scanned_record
 
     @staticmethod
-    def evaluate_crypto(tls_version, cipher_name, secret_bits, pub_key_type, key_size, curve_name, sig_algo, fallback_detected, fallback_cipher, negotiated_group=None, fallback_version=None, fallback_scsv=True):
+    def evaluate_crypto(tls_version, cipher_name, secret_bits, pub_key_type, key_size, curve_name, sig_algo, fallback_detected, fallback_cipher, negotiated_group=None, fallback_version=None, fallback_scsv=True, pub_key_desc=None, port=443):
         cipher_upper = (cipher_name or "").upper()
         tls_upper = (tls_version or "").upper()
         group_upper = (negotiated_group or "").upper()
@@ -5360,13 +5362,25 @@ class PQCNetworkScanner:
                 )
 
         # Dual-Axis Evaluation (Classical Security vs. Quantum / Cryptanalysis Risk — NO Averaging!)
+        if pub_key_desc:
+            resolved_key_desc = str(pub_key_desc)
+        elif pub_key_type == "RSAPublicKey" or "RSA" in pub_upper:
+            resolved_key_desc = f"RSA-{key_size} bit" if key_size else "RSA"
+        elif "EC" in pub_upper or "ELLIPTIC" in pub_upper:
+            curve_disp = curve_name or (f"{key_size}-bit" if key_size else "P-256")
+            resolved_key_desc = f"ECC ({curve_disp})"
+        elif "ML" in pub_upper or "DILITHIUM" in pub_upper or "SLH" in pub_upper:
+            resolved_key_desc = f"PQC ({pub_key_type})"
+        else:
+            resolved_key_desc = f"{pub_key_type or ''} {key_size or ''}".strip() or "Classical Public Key"
+
         _dual_probe_input = {
             "tls_version": tls_version,
             "cipher_name": cipher_name,
             "kex_status": kex_status,
             "kex_group": negotiated_group or "",
             "pub_key_type": pub_key_type,
-            "pub_key_desc": key_desc,
+            "pub_key_desc": resolved_key_desc,
             "sig_algo": sig_algo,
             "key_size": key_size,
             "secret_bits": secret_bits,
@@ -5664,7 +5678,9 @@ class PassiveNetworkSniffer:
                 sig_algo="sha256WithRSAEncryption",
                 fallback_detected=False,
                 fallback_cipher=None,
-                negotiated_group="X25519MLKEM768" if "MLKEM" in kex_status else "X25519"
+                negotiated_group="X25519MLKEM768" if "MLKEM" in kex_status else "X25519",
+                pub_key_desc="Sniffer Handshake Signature",
+                port=port
             )
 
             record = {

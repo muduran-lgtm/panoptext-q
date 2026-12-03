@@ -208,6 +208,43 @@ class TestDualAxisCryptoModel(unittest.TestCase):
         self.assertEqual(r_pqc["quantum_axis"]["status"], "SECURE")
         self.assertEqual(r_pqc["quantum_axis"]["score"], 0)
 
+    def test_evaluate_crypto_live_scanner_invocation(self):
+        """Regression test: PQCNetworkScanner.evaluate_crypto must work with or without pub_key_desc/port."""
+        res_default = server.PQCNetworkScanner.evaluate_crypto(
+            tls_version="TLSv1.3",
+            cipher_name="TLS_AES_256_GCM_SHA384",
+            secret_bits=256,
+            pub_key_type="RSAPublicKey",
+            key_size=2048,
+            curve_name=None,
+            sig_algo="sha256WithRSAEncryption",
+            fallback_detected=False,
+            fallback_cipher=None,
+            negotiated_group="X25519MLKEM768",
+        )
+        self.assertIn("dual_axis", res_default)
+        self.assertEqual(res_default["dual_axis"]["kex_axis"]["status"], "SECURE")
+        self.assertNotEqual(res_default["dual_axis"]["classical_axis"]["status"], "SECURE")
+        self.assertEqual(res_default["dual_axis"]["sig_axis"]["status"], "DANGER")
+
+        res_explicit = server.PQCNetworkScanner.evaluate_crypto(
+            tls_version="TLSv1.3",
+            cipher_name="TLS_AES_256_GCM_SHA384",
+            secret_bits=256,
+            pub_key_type="EllipticCurvePublicKey",
+            key_size=384,
+            curve_name="secp384r1",
+            sig_algo="ecdsa-with-SHA384",
+            fallback_detected=False,
+            fallback_cipher=None,
+            negotiated_group="X25519MLKEM768",
+            pub_key_desc="ECC (secp384r1)",
+            port=8443,
+        )
+        self.assertIn("dual_axis", res_explicit)
+        self.assertEqual(res_explicit["dual_axis"]["kex_axis"]["status"], "SECURE")
+        self.assertEqual(res_explicit["dual_axis"]["sig_axis"]["score"], 40)
+
 
 if __name__ == "__main__":
     unittest.main()
