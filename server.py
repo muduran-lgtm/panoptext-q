@@ -37,6 +37,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from concurrent.futures import ThreadPoolExecutor
 import cert_manager
+import crypto_risk_model
 import kek_providers
 import mldsa_ca
 import token_manager
@@ -834,27 +835,13 @@ def ensure_asset_score_breakdown(asset):
     # Use existing TLS breakdown if mathematically consistent and verified
     sb = asset.get("score_breakdown")
     if asset.get("ground_truth_verified") and not audit_narrative_ground_truth(asset) and sb and isinstance(sb, dict) and sb.get("components"):
+        if sb.get("dual_axis"):
+            crypto_risk_model.apply_dual_axis_to_asset(asset)
+            return asset
         c_sum = sum(float(c.get("risk_points", 0)) for c in sb["components"])
         sb_tot = float(sb.get("total_risk", risk))
         is_valid = (int(round(c_sum)) == int(round(sb_tot))) or (c_sum > 100 and int(round(sb_tot)) == 100)
         if is_valid:
-            parts = []
-            for i, c in enumerate(sb["components"]):
-                c_id = c.get("id", "")
-                if c_id == "kex":
-                    tag = "KEX"
-                elif c_id == "fallback":
-                    tag = "Fallback"
-                else:
-                    tag = c.get("title", "").split()[0] or "Risk"
-                pts = int(round(c.get("risk_points", 0)))
-                prefix = "" if i == 0 else "+"
-                parts.append(f"{tag} ({prefix}{pts})")
-            comps_str = " + ".join(parts)
-            if c_sum > 100:
-                sb["formula"] = f"{comps_str} = {int(round(c_sum))} -> 100 Risk Score (Cap Limit)"
-            else:
-                sb["formula"] = f"{comps_str} = {int(round(sb_tot))} Risk Score"
             return asset
 
     # 1. Operational Infrastructure
@@ -1050,37 +1037,14 @@ def ensure_asset_score_breakdown(asset):
         fb_scsv = asset.get("fallback_scsv", True)
         fb_ver = str(asset.get("fallback_version", ""))
 
-        has_pqc_kex = any(p in kex_str for p in ["MLKEM", "KYBER", "X25519MLKEM", "FIPS 203"])
-        kex_risk = 0.0 if has_pqc_kex else (40.0 if "STATIC" in kex_str or "STATIK" in kex_str or "RSA" in kex_str else 30.0)
-
-        has_pqc_cert = any(p in pub_upper for p in ["ML-DSA", "DILITHIUM", "FALCON", "SLH-DSA", "FIPS 204"])
-        if has_pqc_cert:
-            cert_risk = 0.0
-            cert_lbl = "Quantum-Safe Signature (FIPS 204)"
-            cert_exp = "PQC digital signatures prevent certificate forgery."
-        elif "EC" in pub_upper or "ELLIPTIC" in pub_upper or "ECDSA" in pub_upper or "ED25519" in pub_upper:
-            cert_risk = 35.0
-            cert_lbl = "Low Shor Cost (ECC ~2.3k Qubits)"
-            cert_exp = "ECC can be broken with ~2,330 logical qubits via Shor's algorithm solving ECDLP."
-        elif "RSA" in pub_upper:
-            m_sz = re.search(r'\d+', pub_upper)
-            sz = int(m_sz.group(0)) if m_sz else 2048
-            if sz < 2048:
-                cert_risk = 45.0
-                cert_lbl = "Classically Insecure (RSA < 2048)"
-                cert_exp = f"RSA-{sz} can be broken even by classical computers."
-            elif sz >= 3072:
-                cert_risk = 20.0
-                cert_lbl = "High Shor Cost (RSA 3072/4096)"
-                cert_exp = f"Breaking RSA-{sz} requires ~6,144 to 8,192+ logical qubits."
-            else:
-                cert_risk = 30.0
-                cert_lbl = "Shor-Vulnerable (RSA-2048 ~4k Qubits)"
-                cert_exp = "RSA-2048 can be factored with approximately 4,096 logical qubits using Shor's algorithm."
-        else:
-            cert_risk = 30.0
-            cert_lbl = "Vulnerable to Shor"
-            cert_exp = "Classical public keys can be broken by quantum computers running Shor's algorithm."
+        dual = crypto_risk_model.apply_dual_axis_to_asset(asset)
+        has_pqc_kex = dual["kex_axis"]["status"] == "SECURE"
+        has_pqc_cert = dual["sig_axis"]["status"] == "SECURE"
+        has_static_rsa = dual["has_static_rsa"]
+        kex_risk = float(dual["kex_axis"]["score"])
+        cert_risk = float(dual["sig_axis"]["score"])
+        cert_lbl = dual["sig_axis"]["label"]
+        cert_exp = dual["sig_axis"]["detail"]
 
         is_null = "NULL" in c_upper or "NONE" in c_upper or "PLAIN" in c_upper or sec_bits == 0
         if is_null:
@@ -1092,11 +1056,11 @@ def ensure_asset_score_breakdown(asset):
             sym_lbl = "Classically Broken (RC4/3DES)"
             sym_exp = "Contains vulnerabilities already broken by classical computers."
         elif sec_bits >= 256:
-            sym_risk = 2.0
+            sym_risk = 0.0
             sym_lbl = "Grover-Resistant (128-bit Effective)"
             sym_exp = "AES-256 / ChaCha20 retains 128-bit effective security against Grover's algorithm."
         else:
-            sym_risk = 15.0
+            sym_risk = 10.0
             sym_lbl = "Quantum-Weak (64-bit Effective)"
             sym_exp = "AES-128 drops to 64-bit effective security under Grover's algorithm, weakening in the quantum era."
 
@@ -1131,16 +1095,23 @@ def ensure_asset_score_breakdown(asset):
                 fb_lbl = f"Weakest Link ({p_title}) + Missing SCSV"
                 fb_exp = f"Because the server accepts {p_title}, an attacker can downgrade the connection. TLS_FALLBACK_SCSV was not detected (+10 penalty)."
 
-        raw_sum = kex_risk + cert_risk + sym_risk + fallback_risk
-        tot_risk = min(100.0, max(0.0, raw_sum))
-        if int(round(raw_sum)) > 100:
-            form_str = f"KEX ({int(round(kex_risk))}) + Certificate (+{int(round(cert_risk))}) + Symmetric (+{int(round(sym_risk))}) + Fallback (+{int(round(fallback_risk))}) = {int(round(raw_sum))} -> 100 Risk Score (Cap Limit)"
-        else:
-            form_str = f"KEX ({int(round(kex_risk))}) + Certificate (+{int(round(cert_risk))}) + Symmetric (+{int(round(sym_risk))}) + Fallback (+{int(round(fallback_risk))}) = {int(round(tot_risk))} Risk Score"
+        tot_risk = dual["worst_case_risk"]
+        form_str = (
+            f"Classical Axis: {dual['classical_axis']['score']}/100 ({dual['classical_axis']['status']}) | "
+            f"Quantum Axis: {dual['quantum_axis']['score']}/100 ({dual['quantum_axis']['status']}) "
+            f"[KEX {int(kex_risk)} + Signature {int(cert_risk)} + Sym {int(sym_risk)} — No Averaging]"
+        )
 
         new_sb = {
             "total_risk": round(tot_risk, 1),
-            "weakest_link_detected": bool(fb_det or not has_pqc_cert or not has_pqc_kex or is_null),
+            "classical_risk_score": dual["classical_axis"]["score"],
+            "classical_status": dual["classical_axis"]["status"],
+            "classical_label": dual["classical_axis"]["label"],
+            "quantum_risk_score": dual["quantum_axis"]["score"],
+            "quantum_status": dual["quantum_axis"]["status"],
+            "quantum_label": dual["quantum_axis"]["label"],
+            "dual_axis": dual,
+            "weakest_link_detected": bool(fb_det or not has_pqc_cert or not has_pqc_kex or is_null or has_static_rsa or dual["is_rsa_2048"]),
             "weakest_link_summary": asset.get("hndl_verdict") or "TLS Cryptographic Configuration",
             "formula": form_str,
             "components": [
@@ -1150,17 +1121,17 @@ def ensure_asset_score_breakdown(asset):
                     "category": "HNDL (Session Confidentiality)",
                     "value": asset.get("kex_status") or ("TLS 1.3 KEX" if "1.3" in tls_ver else "Classical KEX"),
                     "risk_points": kex_risk,
-                    "status": "SECURE" if has_pqc_kex else "DANGER",
-                    "status_label": "Quantum-Resistant (FIPS 203)" if has_pqc_kex else "Quantum-Vulnerable (Shor/HNDL)",
-                    "explanation": "ML-KEM protects TLS 1.3 session keys against quantum computers." if has_pqc_kex else "Classical ECDHE can be broken by a quantum computer."
+                    "status": dual["kex_axis"]["status"],
+                    "status_label": dual["kex_axis"]["label"],
+                    "explanation": dual["kex_axis"]["detail"]
                 },
                 {
                     "id": "cert",
                     "title": "Certificate & Digital Signature (PKI)",
-                    "category": "Shor (Authentication / MitM)",
+                    "category": "Shor (Authentication / MitM — RSA & ECC Equal Risk)",
                     "value": asset.get("pub_key_desc") or "Classical Certificate",
                     "risk_points": cert_risk,
-                    "status": "SECURE" if has_pqc_cert else ("DANGER" if cert_risk >= 35 else "WARNING"),
+                    "status": dual["sig_axis"]["status"],
                     "status_label": cert_lbl,
                     "explanation": cert_exp
                 },
@@ -1180,7 +1151,7 @@ def ensure_asset_score_breakdown(asset):
                     "category": "Downgrade (Weakest Link)",
                     "value": fb_desc,
                     "risk_points": fallback_risk,
-                    "status": "DANGER" if fb_det else "SECURE",
+                    "status": "CRITICAL" if has_static_rsa and fb_det else ("DANGER" if fb_det else "SECURE"),
                     "status_label": fb_lbl,
                     "explanation": fb_exp
                 }
@@ -2370,7 +2341,19 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
         is_comp = bool(asset.get("classification") in ["PQC_COMPLIANT", "COMPLIANT"] or asset.get("pqc_status") == "COMPLIANT")
         is_trans = bool(asset.get("classification") == "TRANSITIONAL_HYBRID" or "TRANSITIONAL" in str(asset.get("classification", "")))
 
-        if is_unc:
+        # Guardrail: RSA-2048 or Static TLS_RSA_* can NEVER show green/compliant border in PDF
+        dual_pdf = crypto_risk_model.apply_dual_axis_to_asset(asset)
+        if dual_pdf["has_static_rsa"]:
+            is_comp = False
+            brd_r, brd_g, brd_b = 0.85, 0.10, 0.10
+            badge_text = "CRITICAL: STATIC TLS_RSA_* (NO PFS)"
+            risk_level_str = "IMMEDIATE HNDL"
+        elif dual_pdf["is_rsa_2048"] and is_comp:
+            is_comp = False
+            brd_r, brd_g, brd_b = 0.85, 0.45, 0.08
+            badge_text = "RSA-2048 LEGACY / SHOR OPEN"
+            risk_level_str = "NOT SAFE"
+        elif is_unc:
             brd_r, brd_g, brd_b = 0.65, 0.25, 0.85
             badge_text = "UNCERTAIN (Analyst Review Required)"
             risk_level_str = "REVIEW PENDING"
@@ -2379,9 +2362,9 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
             badge_text = "COMPLIANT (Post-Quantum Protected)"
             risk_level_str = "SAFE"
         elif is_trans:
-            brd_r, brd_g, brd_b = 0.05, 0.60, 0.80
-            badge_text = "TRANSITIONAL (Hybrid KEX)"
-            risk_level_str = "MEDIUM RISK"
+            brd_r, brd_g, brd_b = (0.85, 0.48, 0.08) if dual_pdf["is_rsa_2048"] else (0.05, 0.55, 0.78)
+            badge_text = "HYBRID KEX / CLASSICAL PKI OPEN"
+            risk_level_str = "SIGNATURE OPEN"
         else:
             brd_r, brd_g, brd_b = 0.90, 0.25, 0.20
             badge_text = "HNDL THREAT (Quantum Vulnerable)"
@@ -2462,7 +2445,53 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
             y_pos -= 11.5
             pdf.draw_text(48, y_pos, l_str, font="F1", size=7.5, r=0.3, g=0.3, b=0.3)
 
-        curr_y -= (card1_h + 8)
+        curr_y -= (card1_h + 6)
+
+        # -------------------------------------------------------------------
+        # DUAL-AXIS & SEPARATED KEX / SIGNATURE MATRIX (NO AVERAGING!)
+        # -------------------------------------------------------------------
+        def _axis_pdf_colors(st: str):
+            if st == "CRITICAL":
+                return (0.82, 0.08, 0.08), (1.0, 0.92, 0.92), (0.85, 0.15, 0.15)
+            if st == "DANGER":
+                return (0.85, 0.22, 0.15), (1.0, 0.96, 0.95), (0.90, 0.40, 0.35)
+            if st == "WARNING":
+                return (0.80, 0.46, 0.04), (1.0, 0.98, 0.93), (0.90, 0.65, 0.25)
+            return (0.12, 0.56, 0.22), (0.94, 0.99, 0.95), (0.30, 0.75, 0.42)
+
+        ensure_space(68, asset_label=target)
+        cl_ax = dual_pdf["classical_axis"]
+        qu_ax = dual_pdf["quantum_axis"]
+        kx_ax = dual_pdf["kex_axis"]
+        sg_ax = dual_pdf["sig_axis"]
+
+        # Row 1: Classical Security Axis (left) vs Quantum / Cryptanalysis Risk Axis (right)
+        c_fg, c_bg, c_bd = _axis_pdf_colors(cl_ax["status"])
+        q_fg, q_bg, q_bd = _axis_pdf_colors(qu_ax["status"])
+        pdf.draw_rect(40, curr_y - 28, 253, 28, c_bg[0], c_bg[1], c_bg[2], c_bd[0], c_bd[1], c_bd[2], line_width=0.8)
+        pdf.draw_rect(40, curr_y - 28, 3.5, 28, c_fg[0], c_fg[1], c_fg[2])
+        pdf.draw_text(48, curr_y - 10, f"CLASSICAL SECURITY AXIS: {cl_ax['score']}/100 [{cl_ax['status']}]", font="F2", size=6.8, r=c_fg[0], g=c_fg[1], b=c_fg[2])
+        pdf.draw_text(48, curr_y - 21, str(cl_ax["label"])[:54], font="F1", size=6.5, r=0.2, g=0.2, b=0.25)
+
+        pdf.draw_rect(302, curr_y - 28, 253, 28, q_bg[0], q_bg[1], q_bg[2], q_bd[0], q_bd[1], q_bd[2], line_width=0.8)
+        pdf.draw_rect(302, curr_y - 28, 3.5, 28, q_fg[0], q_fg[1], q_fg[2])
+        pdf.draw_text(310, curr_y - 10, f"QUANTUM / CRYPTANALYSIS AXIS: {qu_ax['score']}/100 [{qu_ax['status']}]", font="F2", size=6.8, r=q_fg[0], g=q_fg[1], b=q_fg[2])
+        pdf.draw_text(310, curr_y - 21, str(qu_ax["label"])[:54], font="F1", size=6.5, r=0.2, g=0.2, b=0.25)
+        curr_y -= 32
+
+        # Row 2: Separated Key Exchange (KEX) vs Signature / Identity (PKI)
+        k_fg, k_bg, k_bd = _axis_pdf_colors(kx_ax["status"])
+        s_fg, s_bg, s_bd = _axis_pdf_colors(sg_ax["status"])
+        pdf.draw_rect(40, curr_y - 26, 253, 26, k_bg[0], k_bg[1], k_bg[2], k_bd[0], k_bd[1], k_bd[2], line_width=0.7)
+        pdf.draw_rect(40, curr_y - 26, 3.5, 26, k_fg[0], k_fg[1], k_fg[2])
+        pdf.draw_text(48, curr_y - 9, f"KEY EXCHANGE (KEX): [{kx_ax['status']}] ({kx_ax['score']} pts)", font="F2", size=6.6, r=k_fg[0], g=k_fg[1], b=k_fg[2])
+        pdf.draw_text(48, curr_y - 19, str(kx_ax["label"])[:54], font="F1", size=6.3, r=0.22, g=0.22, b=0.26)
+
+        pdf.draw_rect(302, curr_y - 26, 253, 26, s_bg[0], s_bg[1], s_bg[2], s_bd[0], s_bd[1], s_bd[2], line_width=0.7)
+        pdf.draw_rect(302, curr_y - 26, 3.5, 26, s_fg[0], s_fg[1], s_fg[2])
+        pdf.draw_text(310, curr_y - 9, f"SIGNATURE / IDENTITY (PKI): [{sg_ax['status']}] ({sg_ax['score']} pts)", font="F2", size=6.6, r=s_fg[0], g=s_fg[1], b=s_fg[2])
+        pdf.draw_text(310, curr_y - 19, str(sg_ax["label"])[:54], font="F1", size=6.3, r=0.22, g=0.22, b=0.26)
+        curr_y -= 32
 
         # -------------------------------------------------------------------
         # SECTION 2: EXPLAINABLE SCORING & WEAKEST-LINK ANALYSIS
@@ -5209,12 +5238,12 @@ class PQCNetworkScanner:
             sym_exp = f"A {secret_bits}-bit key size is insufficient against brute-force attacks."
 
         # ----------------------------------------------------
-        # 2. Certificate and Public Key Analysis (Shor's Algorithm - Signature / Authentication)
-        #    Rule: ECC quantum attack cost (~2330 qubits ECDLP) is lower than RSA-3072/4096 (~6k-8k qubits);
-        #    ECC receives a separate higher risk (+35), RSA-3072/4096 (+20), RSA-2048 (+30).
+        # 2. Certificate & Public Key Analysis (Shor's Algorithm — Signature / Identity)
+        #    NSA CNSA 2.0 & Cloudflare Policy:
+        #    - RSA and ECC have EQUAL quantum risk (both broken in polynomial time by Shor).
+        #    - RSA-2048 is NEVER classified as safe or green (Legacy Classical Margin + Shor-Vulnerable).
         # ----------------------------------------------------
         cert_risk = 0.0
-        # Post-Quantum Signature Detection (NIST FIPS 204 ML-DSA, FIPS 205 SLH-DSA, Dilithium, Falcon, SPHINCS+)
         if any(pqc in pub_upper for pqc in ["ML-DSA", "DILITHIUM", "FALCON", "SLH-DSA", "SPHINCS", "MLDSA"]) or \
            any(pqc in sig_upper for pqc in ["ML-DSA", "DILITHIUM", "FALCON", "SLH-DSA", "SPHINCS", "MLDSA"]):
             has_pqc_cert = True
@@ -5224,54 +5253,67 @@ class PQCNetworkScanner:
             cert_exp = "Post-Quantum digital signatures prevent forged certificates and block active MitM attacks."
         elif "EC" in pub_upper or "ELLIPTIC" in pub_upper or "ECDSA" in pub_upper or "ED25519" in pub_upper or "ED448" in pub_upper:
             shor_vulnerable = True
-            cert_risk = 35.0  # Lower quantum attack cost (Shor ECDLP ~2330 qubits)
-            cert_status = f"ECC {curve_name or ''} (Low Quantum Cost: Shor ECDLP Solvable with ~2,330 Qubits)"
-            cert_label = "Low Shor Cost (ECC ~2.3k Qubits)"
-            cert_exp = f"ECC ({curve_name or 'P-256'}) can be broken via Shor's algorithm solving ECDLP with only ~2,330 logical qubits. Its quantum attack cost is significantly lower than RSA."
+            cert_risk = 40.0  # Equal quantum risk to RSA (Shor breaks both in polynomial time)
+            cert_status = f"ECC {curve_name or ''} (Shor-Vulnerable • Open Signature Axis)"
+            cert_label = "Classical ECC (Shor-Vulnerable • Equal Risk to RSA)"
+            cert_exp = f"Classical ECC ({curve_name or 'P-256'}) is classically strong, but remains OPEN on the quantum signature axis with equal Shor risk to RSA. Migrate to FIPS 204 (ML-DSA) or FIPS 205 (SLH-DSA)."
         elif pub_key_type == "RSAPublicKey" or "RSA" in pub_upper:
             shor_vulnerable = True
             if key_size and key_size < 2048:
                 legacy_broken = True
-                cert_risk = 45.0
-                cert_status = f"RSA-{key_size} bit (Classically Insecure & Shor Vulnerable)"
-                cert_label = "Classically Insecure (RSA < 2048)"
-                cert_exp = f"RSA-{key_size} can be broken even by classical computers and must be replaced immediately."
+                cert_risk = 100.0
+                cert_status = f"RSA-{key_size} bit (Classically Broken & Shor-Vulnerable)"
+                cert_label = "Classically Broken (RSA < 2048)"
+                cert_exp = f"RSA-{key_size} is broken by classical computers today and must be replaced immediately."
             elif key_size and key_size <= 2048:
-                cert_risk = 30.0
-                cert_status = f"RSA-{key_size} bit (Moderate Quantum Cost: ~4,096 Qubits via Shor)"
-                cert_label = "Shor Vulnerable (RSA-2048 ~4k Qubits)"
-                cert_exp = "RSA-2048 can be factored with Shor's algorithm using approximately 4,096 logical qubits."
+                cert_risk = 40.0  # Equal quantum risk to ECC; NEVER green/safe on any axis!
+                cert_status = f"RSA-{key_size} bit (Legacy Classical Margin • Shor-Vulnerable)"
+                cert_label = "RSA-2048 (Legacy Classical Margin • Shor-Vulnerable)"
+                cert_exp = "RSA-2048 offers only ~112-bit classical margin (deprecated per NSA CNSA 2.0 / Cloudflare — never safe/green) and carries equal Shor quantum risk to ECC."
             else:
-                # RSA-3072 or RSA-4096 (or larger)
-                cert_risk = 20.0
-                cert_status = f"RSA-{key_size or 4096} bit (High Quantum Cost: Requires ~6k-8k+ Qubits via Shor)"
-                cert_label = "High Shor Cost (RSA 3072/4096)"
-                cert_exp = f"RSA-{key_size or 4096} is theoretically vulnerable to Shor's algorithm, but breaking it requires ~6,144 - 8,192+ logical qubits and very deep quantum circuits (significantly higher attack cost than ECC)."
+                cert_risk = 40.0  # Equal quantum risk to ECC!
+                cert_status = f"RSA-{key_size or 4096} bit (Shor-Vulnerable • Open Signature Axis)"
+                cert_label = f"Classical RSA-{key_size or 4096} (Shor-Vulnerable • Equal Risk to ECC)"
+                cert_exp = f"RSA-{key_size or 4096} is classically strong, but remains OPEN on the quantum signature axis with equal Shor risk to ECC. Migrate to FIPS 204 (ML-DSA) or FIPS 205 (SLH-DSA)."
         else:
             shor_vulnerable = True
-            cert_risk = 30.0
+            cert_risk = 40.0
             cert_status = f"{pub_key_type} (Classical/Unknown Quantum Vulnerable)"
             cert_label = "Vulnerable to Shor's Algorithm"
             cert_exp = "Classical public keys can be broken by Shor's quantum algorithm."
 
         # ----------------------------------------------------
         # 3. Key Exchange (KEX) Analysis (Shor & HNDL - Session Confidentiality)
+        #    Rule: Static TLS_RSA_* (no Forward Secrecy) is the HIGHEST critical red band!
         # ----------------------------------------------------
         kex_risk = 0.0
-        # Post-Quantum KEM Detection (NIST FIPS 203 ML-KEM, Kyber, X25519MLKEM768)
-        if any(pqc_kex in group_upper for pqc_kex in ["MLKEM", "KYBER", "X25519MLKEM", "MLKEM768", "MLKEM1024"]) or \
+        static_rsa_primary = crypto_risk_model.is_static_rsa_cipher(cipher_name, tls_version, "")
+        static_rsa_fallback = bool(fallback_detected and crypto_risk_model.is_static_rsa_cipher(fallback_cipher or "", fallback_version or "", ""))
+        has_static_rsa = static_rsa_primary or static_rsa_fallback
+
+        if has_static_rsa:
+            legacy_broken = True
+            shor_vulnerable = True
+            kex_risk = 100.0
+            kex_status = (
+                f"Static TLS_RSA_* ({cipher_name}) - NO Forward Secrecy (Highest HNDL Risk)"
+                if static_rsa_primary
+                else f"Fallback Static TLS_RSA_* ({fallback_cipher}) - NO Forward Secrecy (Highest HNDL Risk)"
+            )
+        elif any(pqc_kex in group_upper for pqc_kex in ["MLKEM", "KYBER", "X25519MLKEM", "MLKEM768", "MLKEM1024"]) or \
            any(pqc_kex in cipher_upper for pqc_kex in ["X25519MLKEM", "KYBER"]):
             has_pqc_kex = True
             kex_risk = 0.0
             kex_status = f"PQC Hybrid ({negotiated_group or 'X25519MLKEM768'} - NIST FIPS 203) - HNDL Protected"
         elif "ECDHE" in cipher_upper or tls_version == "TLSv1.3":
             shor_vulnerable = True
-            kex_risk = 30.0
-            kex_status = "Classical ECDHE / DHE (Vulnerable to Shor Discrete Logarithm - HNDL Threat)"
+            kex_risk = 50.0
+            kex_status = "Classical ECDHE / DHE (PFS Enabled • Vulnerable to Shor HNDL)"
         else:
             shor_vulnerable = True
-            kex_risk = 40.0
-            kex_status = "Static RSA / Classical KEX (Critical Retroactive Decryption Risk)"
+            kex_risk = 100.0
+            legacy_broken = True
+            kex_status = "Static RSA / Non-PFS KEX (Critical Retroactive Decryption Risk)"
 
         # ----------------------------------------------------
         # 4. Protocol Fallback and Downgrade Protection (Tiered & Ceiling Increase)
@@ -5319,9 +5361,25 @@ class PQCNetworkScanner:
                     f"WARNING: TLS_FALLBACK_SCSV was not detected; an active MitM attacker can easily downgrade the handshake (+10 penalty applied)."
                 )
 
-        # Total Risk Score Calculation (0 - 100)
-        raw_risk_score = sym_risk + cert_risk + kex_risk + fallback_risk
-        risk_score = min(100.0, max(0.0, raw_risk_score))
+        # Dual-Axis Evaluation (Classical Security vs. Quantum / Cryptanalysis Risk — NO Averaging!)
+        _dual_probe_input = {
+            "tls_version": tls_version,
+            "cipher_name": cipher_name,
+            "kex_status": kex_status,
+            "kex_group": negotiated_group or "",
+            "pub_key_type": pub_key_type,
+            "pub_key_desc": key_desc,
+            "sig_algo": sig_algo,
+            "key_size": key_size,
+            "secret_bits": secret_bits,
+            "fallback_detected": fallback_detected,
+            "fallback_scsv": fallback_scsv,
+            "fallback_version": fallback_version,
+            "fallback_cipher": fallback_cipher,
+            "port": port,
+        }
+        dual_eval = crypto_risk_model.evaluate_dual_axis_crypto(_dual_probe_input)
+        risk_score = dual_eval["worst_case_risk"]
 
         # ----------------------------------------------------
         # 5. Cryptographic Classification and Security Assessment
@@ -5338,6 +5396,20 @@ class PQCNetworkScanner:
                 f"Traffic is transmitted in plaintext and can be intercepted directly without any classical or quantum attack."
             )
             recommendation = "Immediately migrate to a secure TLS configuration and disable plaintext/NULL ciphers."
+
+        elif has_static_rsa:
+            classification = "IMMEDIATE_LEGACY"
+            classification_label = "CRITICAL: Static TLS_RSA_* (No Forward Secrecy)"
+            severity = "IMMEDIATE"
+            severity_label = "CRITICAL / NO PFS (TLS_RSA_*)"
+            risk_score = 100.0
+            conf_pct = 99
+            conf_label = "HIGH (99% Certified)"
+            hndl_verdict = (
+                f"CRITICAL HNDL EXPOSURE: Static RSA key exchange ({cipher_name if static_rsa_primary else fallback_cipher}) lacks Perfect Forward Secrecy (PFS). "
+                f"Any future compromise or quantum factoring of the server's RSA private key immediately decrypts ALL previously captured traffic."
+            )
+            recommendation = "Immediately disable all static TLS_RSA_* cipher suites, enforce TLS 1.3 with NIST FIPS 203 hybrid KEX (X25519MLKEM768), and rotate the server private key."
 
         elif legacy_broken or (fallback_detected and not fallback_scsv and ("1.0" in (fallback_version or "") or "SSL" in (fallback_version or ""))):
             if legacy_broken:
@@ -5440,27 +5512,37 @@ class PQCNetworkScanner:
             if fallback_detected:
                 recommendation += f" {fallback_version or 'TLS 1.2'} fallback ({fallback_cipher}) was detected on the target; TLS 1.3 should be enforced."
 
-        # Transparent and Explainable Score Breakdown
+        # Transparent and Explainable Dual-Axis Score Breakdown (No Classical/Quantum Averaging)
         weakest_summary = "All cryptographic components conform to post-quantum standards."
         if is_null_cipher:
             weakest_summary = "Weakest Link: No Encryption / Cleartext (0-bit). Network traffic is transmitted with zero encryption protection."
+        elif has_static_rsa:
+            weakest_summary = "CRITICAL HNDL: Static TLS_RSA_* key exchange (No Forward Secrecy). Compromising or factoring the server RSA key decrypts ALL past recorded sessions."
         elif fallback_detected:
             weakest_summary = f"Weakest Link: {fallback_version or 'TLS 1.2'} Fallback ({fallback_cipher}) is permitted{' with NO SCSV protection (+10 penalty)' if not fallback_scsv else ''}. An attacker can downgrade the handshake and bypass TLS 1.3 PQC protection."
-        elif cert_risk >= 35.0:
-            weakest_summary = f"Weakest Link: Server certificate ({cert_status}) uses ECC; it can be forged at low quantum cost via Shor's ECDLP (~2,330 qubits)."
+        elif dual_eval["is_rsa_2048"]:
+            weakest_summary = "Weakest Link: RSA-2048 provides only a legacy ~112-bit classical margin (never safe/green) and remains Shor-vulnerable on the quantum signature axis (equal risk to ECC)."
         elif shor_vulnerable:
-            weakest_summary = f"Weakest Link: Server certificate ({cert_status}) uses a classical public key and can be forged with Shor's algorithm."
+            weakest_summary = f"Weakest Link: Classical PKI ({cert_status}) remains open on the quantum signature axis (RSA and ECC carry equal polynomial-time Shor risk)."
         elif legacy_broken:
             weakest_summary = f"Weakest Link: Classically insecure cipher suite ({sym_status})."
 
-        if int(round(raw_risk_score)) > 100:
-            formula_text = f"KEX ({int(round(kex_risk))}) + Certificate (+{int(round(cert_risk))}) + Symmetric (+{int(round(sym_risk))}) + Fallback (+{int(round(fallback_risk))}) = {int(round(raw_risk_score))} -> 100 Risk Score (Cap Limit)"
-        else:
-            formula_text = f"KEX ({int(round(kex_risk))}) + Certificate (+{int(round(cert_risk))}) + Symmetric (+{int(round(sym_risk))}) + Fallback (+{int(round(fallback_risk))}) = {int(round(risk_score))} Risk Score"
+        formula_text = (
+            f"Classical Axis: {dual_eval['classical_axis']['score']}/100 ({dual_eval['classical_axis']['status']}) | "
+            f"Quantum Axis: {dual_eval['quantum_axis']['score']}/100 ({dual_eval['quantum_axis']['status']}) "
+            f"[KEX {dual_eval['kex_axis']['score']} + Signature {dual_eval['sig_axis']['score']} — No Averaging]"
+        )
 
         score_breakdown = {
             "total_risk": round(risk_score, 1),
-            "weakest_link_detected": bool(fallback_detected or shor_vulnerable or legacy_broken or is_null_cipher),
+            "classical_risk_score": dual_eval["classical_axis"]["score"],
+            "classical_status": dual_eval["classical_axis"]["status"],
+            "classical_label": dual_eval["classical_axis"]["label"],
+            "quantum_risk_score": dual_eval["quantum_axis"]["score"],
+            "quantum_status": dual_eval["quantum_axis"]["status"],
+            "quantum_label": dual_eval["quantum_axis"]["label"],
+            "dual_axis": dual_eval,
+            "weakest_link_detected": bool(fallback_detected or shor_vulnerable or legacy_broken or is_null_cipher or has_static_rsa or dual_eval["is_rsa_2048"]),
             "weakest_link_summary": weakest_summary,
             "formula": formula_text,
             "components": [
@@ -5469,20 +5551,20 @@ class PQCNetworkScanner:
                     "title": "Key Exchange (KEX / KEM)",
                     "category": "HNDL (Session Confidentiality)",
                     "value": negotiated_group or ("TLS 1.3 KEX" if tls_version == "TLSv1.3" else (cipher_name or "Classical KEX")),
-                    "risk_points": kex_risk,
-                    "status": "SECURE" if has_pqc_kex else "DANGER",
-                    "status_label": "Quantum Resistant (FIPS 203)" if has_pqc_kex else "Quantum Vulnerable (Shor/HNDL)",
-                    "explanation": "ML-KEM protects TLS 1.3 session keys against quantum computers." if has_pqc_kex else "Classical ECDHE can be broken by a quantum computer; recorded sessions may be decrypted in the future."
+                    "risk_points": float(dual_eval["kex_axis"]["score"]),
+                    "status": dual_eval["kex_axis"]["status"],
+                    "status_label": dual_eval["kex_axis"]["label"],
+                    "explanation": dual_eval["kex_axis"]["detail"]
                 },
                 {
                     "id": "cert",
                     "title": "Certificate & Digital Signature (PKI)",
-                    "category": "Shor (Authentication / MitM)",
+                    "category": "Shor (Authentication / MitM — RSA & ECC Equal Risk)",
                     "value": f"{pub_key_type} ({key_size or ''} bit {curve_name or ''})".strip(),
-                    "risk_points": cert_risk,
-                    "status": "SECURE" if has_pqc_cert else ("DANGER" if cert_risk >= 35 else "WARNING"),
-                    "status_label": cert_label,
-                    "explanation": cert_exp
+                    "risk_points": float(dual_eval["sig_axis"]["score"]),
+                    "status": dual_eval["sig_axis"]["status"],
+                    "status_label": dual_eval["sig_axis"]["label"],
+                    "explanation": dual_eval["sig_axis"]["detail"]
                 },
                 {
                     "id": "symmetric",
@@ -5500,7 +5582,7 @@ class PQCNetworkScanner:
                     "category": "Downgrade (Weakest Link)",
                     "value": fallback_desc,
                     "risk_points": fallback_risk,
-                    "status": "DANGER" if fallback_detected else "SECURE",
+                    "status": "CRITICAL" if (has_static_rsa and fallback_detected) else ("DANGER" if fallback_detected else "SECURE"),
                     "status_label": fallback_label,
                     "explanation": fallback_explanation
                 }
@@ -5511,6 +5593,17 @@ class PQCNetworkScanner:
             "risk_score": round(risk_score, 1),
             "score": round(risk_score, 1),
             "pqc_score": round(risk_score, 1),
+            "classical_risk_score": dual_eval["classical_axis"]["score"],
+            "classical_status": dual_eval["classical_axis"]["status"],
+            "classical_label": dual_eval["classical_axis"]["label"],
+            "quantum_risk_score": dual_eval["quantum_axis"]["score"],
+            "quantum_status": dual_eval["quantum_axis"]["status"],
+            "quantum_label": dual_eval["quantum_axis"]["label"],
+            "kex_axis": dual_eval["kex_axis"],
+            "sig_axis": dual_eval["sig_axis"],
+            "dual_axis": dual_eval,
+            "has_static_rsa": dual_eval["has_static_rsa"],
+            "is_rsa_2048": dual_eval["is_rsa_2048"],
             "classification": classification,
             "classification_label": classification_label,
             "severity": severity,
@@ -6950,6 +7043,46 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         .badge-status-secure { background: rgba(48, 209, 88, 0.15); color: #5cdb7d; border: 1px solid rgba(48, 209, 88, 0.3); }
         .badge-status-warning { background: rgba(255, 159, 10, 0.15); color: #ffb340; border: 1px solid rgba(255, 159, 10, 0.3); }
         .badge-status-danger { background: rgba(255, 69, 58, 0.15); color: #ff7b72; border: 1px solid rgba(255, 69, 58, 0.3); }
+        .badge-status-critical { background: rgba(255, 45, 32, 0.24); color: #ff5c52; border: 1px solid rgba(255, 45, 32, 0.65); font-weight: 800; }
+
+        /* Dual-Axis & Separated KEX / Signature Pills */
+        .axis-pill {
+            display: inline-flex;
+            flex-direction: column;
+            gap: 2px;
+            padding: 4px 8px;
+            border-radius: 6px;
+            font-size: 11px;
+            line-height: 1.3;
+            max-width: 195px;
+            white-space: normal;
+            overflow-wrap: break-word;
+        }
+        .axis-pill-secure { background: rgba(48, 209, 88, 0.14); color: #5cdb7d; border: 1px solid rgba(48, 209, 88, 0.35); }
+        .axis-pill-warning { background: rgba(255, 159, 10, 0.14); color: #ffb340; border: 1px solid rgba(255, 159, 10, 0.38); }
+        .axis-pill-danger { background: rgba(255, 69, 58, 0.15); color: #ff7b72; border: 1px solid rgba(255, 69, 58, 0.38); }
+        .axis-pill-critical { background: rgba(255, 45, 32, 0.24); color: #ff453a; border: 1px solid rgba(255, 45, 32, 0.72); box-shadow: 0 0 8px rgba(255, 45, 32, 0.2); }
+        .axis-score-tag { font-family: monospace; font-weight: 700; font-size: 11px; }
+        .dual-axis-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+            gap: 10px;
+            margin: 12px 0 16px;
+        }
+        @media (max-width: 680px) {
+            .dual-axis-grid { grid-template-columns: minmax(0, 1fr); }
+        }
+        .dual-axis-card {
+            border-radius: 8px;
+            padding: 10px 12px;
+            min-width: 0;
+            overflow-wrap: anywhere;
+            word-break: break-word;
+        }
+        .dual-axis-card.axis-secure { background: rgba(48, 209, 88, 0.08); border: 1px solid rgba(48, 209, 88, 0.32); border-left: 4px solid #30d158; }
+        .dual-axis-card.axis-warning { background: rgba(255, 159, 10, 0.09); border: 1px solid rgba(255, 159, 10, 0.35); border-left: 4px solid #ff9f0a; }
+        .dual-axis-card.axis-danger { background: rgba(255, 69, 58, 0.10); border: 1px solid rgba(255, 69, 58, 0.38); border-left: 4px solid #ff453a; }
+        .dual-axis-card.axis-critical { background: rgba(255, 45, 32, 0.16); border: 1px solid rgba(255, 45, 32, 0.70); border-left: 4px solid #ff2d20; }
         .score-comp-exp {
             font-size: 11px;
             color: var(--text-muted);
@@ -8522,12 +8655,12 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     <thead>
                         <tr>
                             <th>Target Asset</th>
-                            <th>Prediction & DPI Verification</th>
-                            <th>Severity</th>
-                            <th>Confidence</th>
-                            <th>Protocol & Crypto</th>
-                            <th>HNDL Score</th>
-                            <th>Quantum Class</th>
+                            <th>Service &amp; DPI</th>
+                            <th>Key Exchange (KEX)</th>
+                            <th>Signature / Identity (PKI)</th>
+                            <th>Classical Security</th>
+                            <th>Quantum Risk</th>
+                            <th>Protocol &amp; Status</th>
                             <th>Action</th>
                         </tr>
                     </thead>
@@ -10326,6 +10459,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             <p id="mSub" style="font-size: 12px; color: var(--accent-cyan); margin-bottom: 16px;"></p>
 
             <div id="mAnalystAlert"></div>
+            <div id="mDualAxisContainer"></div>
             <div id="mAiTopologyBox"></div>
             <div class="detail-row"><span class="lbl">Network Segment (Topology)</span><span class="val" id="mSegment"></span></div>
             <div class="detail-row"><span class="lbl">Resolved IP</span><span class="val" id="mIp"></span></div>
@@ -11209,6 +11343,89 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const elOps = document.getElementById('cntFilterOps'); if (elOps) elOps.innerText = ops;
         }
 
+        function getDualAxisModel(asset) {
+            if (asset && asset.dual_axis && asset.dual_axis.classical_axis && asset.dual_axis.quantum_axis) {
+                return asset.dual_axis;
+            }
+            // Fallback client-side mirror matching crypto_risk_model.py (for legacy cached entries)
+            const tlsVer = String(asset.tls_version || '').toUpperCase();
+            const cipher = String(asset.cipher_name || '').toUpperCase();
+            const kexStr = (String(asset.kex_status || '') + ' ' + String(asset.kex_group || '')).toUpperCase();
+            const pubStr = (String(asset.pub_key_type || '') + ' ' + String(asset.pub_key_desc || '')).toUpperCase();
+            const fbDet = Boolean(asset.fallback_detected);
+            const fbScsv = asset.fallback_scsv !== false;
+            const fbVer = String(asset.fallback_version || '').toUpperCase();
+            const fbCipher = String(asset.fallback_cipher || '').toUpperCase();
+
+            const isStaticRsa = (c, v) => {
+                if (!c) return false;
+                if (c.includes('TLS_RSA_') || c.startsWith('RSA-')) return true;
+                if (v.includes('1.3') || c.startsWith('TLS_AES_') || c.startsWith('TLS_CHACHA20_')) return false;
+                if (c.includes('ECDHE') || c.includes('DHE') || c.includes('MLKEM') || c.includes('KYBER')) return false;
+                return /^(AES128|AES256|CAMELLIA|DES-|RC4)/.test(c);
+            };
+            const hasStaticRsa = isStaticRsa(cipher, tlsVer) || (fbDet && isStaticRsa(fbCipher, fbVer)) || kexStr.includes('STATIC RSA');
+            const hasPqcKex = /(MLKEM|ML-KEM|KYBER|X25519MLKEM|FIPS 203)/.test(kexStr);
+            const hasPqcSig = /(ML-DSA|MLDSA|SLH-DSA|DILITHIUM|FALCON|FIPS 204|FIPS 205)/.test(pubStr);
+            const rsaMatch = pubStr.includes('RSA') ? pubStr.match(/([0-9]{3,4})/) : null;
+            const rsaBits = pubStr.includes('RSA') ? (rsaMatch ? parseInt(rsaMatch[1], 10) : 2048) : null;
+            const isRsa2048 = rsaBits !== null && rsaBits <= 2048;
+
+            const kex_axis = hasStaticRsa
+                ? { score: 100, status: 'CRITICAL', label: 'Static TLS_RSA_* (NO PFS)', detail: 'Highest HNDL criticality — no Forward Secrecy.' }
+                : (hasPqcKex && !fbDet
+                    ? { score: 0, status: 'SECURE', label: 'PQC Hybrid KEX (FIPS 203)', detail: 'Key exchange protected against HNDL.' }
+                    : (hasPqcKex && fbDet
+                        ? { score: fbScsv ? 35 : 65, status: fbScsv ? 'WARNING' : 'DANGER', label: `Hybrid KEX + ${asset.fallback_version || 'TLS 1.2'} Fallback`, detail: 'Fallback exposes KEX to downgrade.' }
+                        : { score: 50, status: 'DANGER', label: 'Classical ECDHE (HNDL-Vulnerable)', detail: 'PFS active, but Shor-vulnerable.' }));
+
+            const sig_axis = hasPqcSig
+                ? { score: 0, status: 'SECURE', label: 'PQC Signature (FIPS 204/205)', detail: 'Quantum-safe certificate signature.' }
+                : (isRsa2048
+                    ? { score: 40, status: 'DANGER', label: 'RSA-2048 (Legacy • Shor Open)', detail: 'Legacy classical margin + Shor-vulnerable (never safe/green).' }
+                    : { score: 40, status: 'DANGER', label: `${asset.pub_key_desc || 'Classical PKI'} (Shor Open)`, detail: 'RSA and ECC carry equal quantum risk under Shor.' });
+
+            let cScore = 0;
+            if (hasStaticRsa) cScore = 90;
+            else if (fbDet && (fbVer.includes('1.0') || fbVer.includes('1.1') || fbVer.includes('SSL'))) cScore = fbScsv ? 55 : 75;
+            if (isRsa2048) cScore = Math.max(cScore, 35);
+            const cStat = cScore >= 85 ? 'CRITICAL' : (cScore >= 55 ? 'DANGER' : (cScore > 0 ? 'WARNING' : 'SECURE'));
+            const cLbl = hasStaticRsa ? 'CRITICAL: No PFS (TLS_RSA_*)' : (isRsa2048 ? 'Legacy Margin (RSA-2048)' : (cScore > 0 ? 'Classical Fallback Risk' : 'Strong Classical (TLS 1.3 + PFS)'));
+
+            const qScore = hasStaticRsa ? 100 : Math.min(100, kex_axis.score + sig_axis.score);
+            const qStat = hasStaticRsa ? 'CRITICAL' : ((kex_axis.status === 'SECURE' && sig_axis.status === 'SECURE') ? 'SECURE' : ((kex_axis.status === 'SECURE' && !isRsa2048) ? 'WARNING' : (qScore >= 70 ? 'CRITICAL' : 'DANGER')));
+            const qLbl = hasStaticRsa ? 'CRITICAL HNDL (TLS_RSA_*)' : ((kex_axis.status === 'SECURE' && sig_axis.status === 'SECURE') ? 'Full PQC Protected' : (kex_axis.status === 'SECURE' ? 'KEX Protected • Sig Open' : 'Quantum-Vulnerable (Shor/HNDL)'));
+
+            return {
+                classical_axis: { score: cScore, status: cStat, label: cLbl, detail: '' },
+                quantum_axis: { score: qScore, status: qStat, label: qLbl, detail: '' },
+                kex_axis,
+                sig_axis,
+                has_static_rsa: hasStaticRsa,
+                is_rsa_2048: isRsa2048,
+                worst_case_risk: Math.max(cScore, qScore)
+            };
+        }
+
+        function axisPillClass(status) {
+            const s = String(status || '').toUpperCase();
+            if (s === 'CRITICAL') return 'axis-pill-critical';
+            if (s === 'DANGER') return 'axis-pill-danger';
+            if (s === 'WARNING') return 'axis-pill-warning';
+            return 'axis-pill-secure';
+        }
+
+        function renderAxisPill(axis, showScore = true) {
+            const cls = axisPillClass(axis.status);
+            const icon = axis.status === 'SECURE' ? '&#10004;' : (axis.status === 'CRITICAL' ? '&#128680;' : '&#9888;');
+            return `
+                <div class="axis-pill ${cls}" title="${escapeHtml(axis.detail || axis.label)}">
+                    ${showScore ? `<span class="axis-score-tag">${icon} ${axis.score} / 100 &bull; ${escapeHtml(axis.status)}</span>` : `<span class="axis-score-tag">${icon} ${escapeHtml(axis.status)}</span>`}
+                    <span style="font-size: 10.5px; opacity: 0.95;">${escapeHtml(axis.label)}</span>
+                </div>
+            `;
+        }
+
         function renderTable() {
             const tbody = document.getElementById('inventoryTableBody');
             if (currentAssets.length === 0) {
@@ -11279,33 +11496,15 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
             tbody.innerHTML = '';
             filtered.forEach(asset => {
-                // Classification Pill
+                const dual = getDualAxisModel(asset);
+                // Classification Pill (RSA-2048 & Static TLS_RSA_* never green!)
                 let pillClass = 'pill-critical';
-                if (asset.classification === 'PQC_COMPLIANT') pillClass = 'pill-compliant';
+                if (dual.has_static_rsa) pillClass = 'pill-legacy';
+                else if (asset.classification === 'PQC_COMPLIANT' && !dual.is_rsa_2048) pillClass = 'pill-compliant';
                 else if (asset.classification === 'TRANSITIONAL_HYBRID') pillClass = 'pill-transitional';
                 else if (asset.classification === 'IMMEDIATE_LEGACY') pillClass = 'pill-legacy';
                 else if (asset.classification === 'UNCERTAIN_REVIEW' || asset.analyst_queue) pillClass = 'pill-review';
                 else if (asset.classification === 'INFO_OPERATIONAL') pillClass = 'pill-operational';
-
-                // Severity Badge
-                const sev = (asset.severity || 'MEDIUM').toUpperCase();
-                let sevClass = 'sev-medium';
-                if (sev === 'CRITICAL') sevClass = 'sev-critical';
-                else if (sev === 'IMMEDIATE') sevClass = 'sev-immediate';
-                else if (sev === 'HIGH') sevClass = 'sev-high';
-                else if (sev === 'LOW') sevClass = 'sev-low';
-                else if (sev === 'COMPLIANT' || sev === 'SAFE') sevClass = 'sev-safe';
-
-                // Confidence Badge
-                const confPct = asset.confidence_pct || 50;
-                let confClass = 'conf-mid';
-                if (confPct >= 85) confClass = 'conf-high';
-                else if (confPct < 50) confClass = 'conf-low';
-
-                // Risk Score Badge
-                let scoreClass = 'score-high';
-                if (asset.risk_score < 40) scoreClass = 'score-low';
-                else if (asset.risk_score < 70) scoreClass = 'score-mid';
 
                 const tr = document.createElement('tr');
                 tr.innerHTML = `
@@ -11340,26 +11539,23 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         })()}
                     </td>
                     <td>
-                        <strong style="color: var(--accent-cyan); font-size: 12.5px;">${escapeHtml(asset.predicted_service || 'Unidentified')}</strong>
+                        <strong style="color: var(--accent-cyan); font-size: 12px;">${escapeHtml(asset.predicted_service || 'Unidentified')}</strong>
                         <div>
                             <span class="dpi-badge ${asset.verified ? 'dpi-ok' : 'dpi-fail'}">
-                                ${asset.verified ? '&#10003; DPI Signature Verified' : '&#9888; DPI Unverified / Uncertain'}
+                                ${asset.verified ? '&#10003; DPI Verified' : '&#9888; DPI Unverified'}
                             </span>
                         </div>
                     </td>
+                    <td>${renderAxisPill(dual.kex_axis, false)}</td>
+                    <td>${renderAxisPill(dual.sig_axis, false)}</td>
+                    <td>${renderAxisPill(dual.classical_axis, true)}</td>
+                    <td>${renderAxisPill(dual.quantum_axis, true)}</td>
                     <td>
-                        <span class="badge-sev ${sevClass}">${escapeHtml(asset.severity_label || asset.severity || 'MEDIUM')}</span>
-                    </td>
-                    <td>
-                        <span class="badge-conf ${confClass}">&#9679; ${escapeHtml(asset.confidence_label || (confPct + '%'))}</span>
-                    </td>
-                    <td>
-                        <span style="font-size: 12.5px; color: #fff;">${escapeHtml(asset.tls_version)}</span>
-                        <div style="font-family: monospace; font-size: 11px; color: var(--text-muted);">${escapeHtml(asset.cipher_name || 'None')}</div>
+                        <span style="font-size: 12px; color: #fff; font-weight: 600;">${escapeHtml(asset.tls_version)}</span>
+                        <div style="font-family: monospace; font-size: 10.5px; color: var(--text-muted);">${escapeHtml(asset.cipher_name || 'None')}</div>
                         ${asset.fallback_detected ? `<span style="color:var(--warning); font-size:10px; display:block;">&#9888; Fallback ${escapeHtml(asset.fallback_version || 'TLS 1.2')}${asset.fallback_scsv === false ? ' <b style="color:#ff453a;">(No SCSV)</b>' : ''}</span>` : ''}
+                        <div style="margin-top: 4px;"><span class="status-pill ${pillClass}" style="font-size: 10px; padding: 2px 7px;">${escapeHtml(dual.has_static_rsa ? 'CRITICAL: Static TLS_RSA_* (No PFS)' : asset.classification_label)}</span></div>
                     </td>
-                    <td><span class="score-badge ${scoreClass}">${asset.risk_score} / 100</span></td>
-                    <td><span class="status-pill ${pillClass}">${escapeHtml(asset.classification_label)}</span></td>
                     <td>
                         <button class="btn-preset" onclick="openDetail('${escapeHtml(asset.id)}')">Inspect &#10140;</button>
                     </td>
@@ -14121,39 +14317,12 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const fallbackCipher = asset.fallback_cipher || 'TLS Supported';
             const fallbackScsv = asset.fallback_scsv !== false;
 
-            // 6.1 KEX
-            let kexRisk = hasPqcKex ? 0 : 30;
-            if (kex.includes('static') || kex.includes('statik') || kex.includes('rsa')) kexRisk = 40;
-
-            // 6.2 Certificate
-            let certRisk = 30;
-            let certExp = "Classical public keys are vulnerable to Shor's algorithm.";
-            let certStatusLabel = "Vulnerable to Shor's Algorithm";
-            if (hasPqcCert) {
-                certRisk = 0;
-                certStatusLabel = 'Quantum-Safe Signature (FIPS 204)';
-                certExp = 'PQC digital signatures prevent certificate forgery.';
-            } else if (pubKey.includes('ec') || pubKey.includes('elliptic') || pubKey.includes('ecdsa') || pubKey.includes('ed25519')) {
-                certRisk = 35;
-                certStatusLabel = 'Low Shor Cost (ECC ~2.3k Qubits)';
-                certExp = "ECC (P-256/P-384) can be broken via Shor's ECDLP solver with only ~2,330 logical qubits. The quantum attack cost is significantly lower than RSA.";
-            } else if (pubKey.includes('rsa')) {
-                const keySizeMatch = pubKey.match(/[0-9]+/);
-                const keySize = keySizeMatch ? parseInt(keySizeMatch[0], 10) : 2048;
-                if (keySize < 2048) {
-                    certRisk = 45;
-                    certStatusLabel = 'Classically Insecure (RSA < 2048)';
-                    certExp = `RSA-${keySize} can be broken even by classical computers; must be replaced immediately.`;
-                } else if (keySize >= 3072) {
-                    certRisk = 20;
-                    certStatusLabel = 'Higher Shor Cost (RSA 3072/4096)';
-                    certExp = `RSA-${keySize} is theoretically vulnerable, but requires ~6,144 - 8,192+ qubits to break, making its attack cost much higher than ECC.`;
-                } else {
-                    certRisk = 30;
-                    certStatusLabel = 'Shor-Vulnerable (RSA-2048 ~4k Qubits)';
-                    certExp = "RSA-2048 can be factored by Shor's algorithm using approximately 4,096 logical qubits.";
-                }
-            }
+            // 6.1 & 6.2 Unified Dual-Axis & Separated KEX / Signature Model (RSA & ECC Equal Quantum Risk)
+            const dual = getDualAxisModel(asset);
+            const kexRisk = dual.kex_axis.score;
+            const certRisk = dual.sig_axis.score;
+            const certStatusLabel = dual.sig_axis.label;
+            const certExp = dual.sig_axis.detail;
 
             // 6.3 Symmetric Encryption
             const isNullCipher = cipher.includes('null') || cipher.includes('none') || cipher.includes('plain') || secBits === 0;
@@ -14199,33 +14368,32 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 }
             }
 
-            const rawSum = kexRisk + certRisk + symRisk + fallbackRisk;
-            let totalRisk = Math.min(100, Math.max(0, rawSum));
-            let formulaStr = `KEX (${kexRisk}) + Certificate (+${certRisk}) + Symmetric (+${symRisk}) + Fallback (+${fallbackRisk}) = ${totalRisk} Risk Score`;
-            if (rawSum > 100) {
-                formulaStr = `KEX (${kexRisk}) + Certificate (+${certRisk}) + Symmetric (+${symRisk}) + Fallback (+${fallbackRisk}) = ${rawSum} → 100 Risk Score (Cap Limit)`;
-            }
+            const totalRisk = dual.worst_case_risk;
+            const formulaStr = `Classical Axis: ${dual.classical_axis.score}/100 (${dual.classical_axis.status}) | Quantum Axis: ${dual.quantum_axis.score}/100 (${dual.quantum_axis.status}) — No Averaging`;
 
-            const weakestDetected = fallback || (!hasPqcCert && !asset.is_operational) || (!hasPqcKex && !asset.is_operational) || isNullCipher;
+            const weakestDetected = fallback || dual.has_static_rsa || dual.is_rsa_2048 || (!hasPqcCert && !asset.is_operational) || (!hasPqcKex && !asset.is_operational) || isNullCipher;
             let weakestSummary = 'All cryptographic components comply with post-quantum standards.';
             if (isNullCipher) {
                 weakestSummary = 'Weakest Link: No Encryption / Cleartext (0-bit). Network traffic is transmitted without any encryption.';
+            } else if (dual.has_static_rsa) {
+                weakestSummary = 'CRITICAL HNDL: Static TLS_RSA_* key exchange (No Forward Secrecy). Compromising or factoring the server RSA key decrypts ALL past recorded sessions.';
             } else if (fallback) {
                 if (fallbackScsv) {
                     weakestSummary = `Weakest Link: ${fallbackVersion || 'TLS 1.2'} Fallback is supported; however, active downgrade is blocked via RFC 7507 SCSV.`;
                 } else {
                     weakestSummary = `Weakest Link: ${fallbackVersion || 'TLS 1.2'} Fallback (${fallbackCipher}) is allowed with NO SCSV protection (+10 penalty). An attacker can downgrade the handshake.`;
                 }
-            } else if (certRisk >= 35) {
-                weakestSummary = "Weakest Link: Server certificate uses ECC; can be forged at low cost (~2,330 qubits) via Shor's ECDLP algorithm.";
+            } else if (dual.is_rsa_2048) {
+                weakestSummary = 'Weakest Link: RSA-2048 provides only a legacy ~112-bit classical margin (never safe/green) and remains Shor-vulnerable on the quantum signature axis (equal risk to ECC).';
             } else if (!hasPqcCert && !asset.is_operational) {
-                weakestSummary = `Weakest Link: Server certificate (${asset.pub_key_desc || 'Classical'}) uses a classical public key and can be forged with Shor's algorithm.`;
+                weakestSummary = `Weakest Link: Classical PKI (${asset.pub_key_desc || 'Classical'}) remains open on the quantum signature axis (RSA and ECC carry equal polynomial-time Shor risk).`;
             } else if (!hasPqcKex && !asset.is_operational) {
                 weakestSummary = `Weakest Link: Classical key exchange (${asset.kex_status || 'Classical KEX'}) leaves recorded sessions exposed to future decryption (HNDL).`;
             }
 
             return {
                 total_risk: totalRisk,
+                dual_axis: dual,
                 weakest_link_detected: weakestDetected,
                 weakest_link_summary: weakestSummary,
                 formula: formulaStr,
@@ -14236,17 +14404,17 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         category: 'HNDL (Session Confidentiality)',
                         value: asset.kex_status || (hasPqcKex ? 'X25519MLKEM768' : 'Classical KEX'),
                         risk_points: kexRisk,
-                        status: hasPqcKex ? 'SECURE' : 'DANGER',
-                        status_label: hasPqcKex ? 'Quantum-Resistant (FIPS 203)' : 'Quantum-Vulnerable (Shor/HNDL)',
-                        explanation: hasPqcKex ? 'ML-KEM protects TLS 1.3 session keys against quantum computers.' : 'Classical ECDHE can be broken by a quantum computer; recorded sessions may be decrypted in the future.'
+                        status: dual.kex_axis.status,
+                        status_label: dual.kex_axis.label,
+                        explanation: dual.kex_axis.detail
                     },
                     {
                         id: 'cert',
                         title: 'Certificate & Digital Signature (PKI)',
-                        category: 'Shor (Authentication / MitM)',
+                        category: 'Shor (Authentication / MitM — RSA & ECC Equal Risk)',
                         value: asset.pub_key_desc || (asset.pub_key_type ? `${asset.pub_key_type} ${asset.sig_algo || ''}` : 'Classical Certificate'),
                         risk_points: certRisk,
-                        status: hasPqcCert ? 'SECURE' : (certRisk >= 35 ? 'DANGER' : 'WARNING'),
+                        status: dual.sig_axis.status,
                         status_label: certStatusLabel,
                         explanation: certExp
                     },
@@ -14333,7 +14501,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 else if (comp.risk_points > 0) ptsClass = 'pts-low';
 
                 let badgeStatusClass = 'badge-status-secure';
-                if (comp.status === 'DANGER') badgeStatusClass = 'badge-status-danger';
+                if (comp.status === 'CRITICAL') badgeStatusClass = 'badge-status-critical';
+                else if (comp.status === 'DANGER') badgeStatusClass = 'badge-status-danger';
                 else if (comp.status === 'WARNING') badgeStatusClass = 'badge-status-warning';
 
                 const isWeakest = (comp.id === 'fallback' && asset.fallback_detected) || 
@@ -14674,6 +14843,62 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
             document.getElementById('mVerdict').innerText = asset.hndl_verdict;
             document.getElementById('mRec').innerText = '✓ Recommendation: ' + asset.nist_recommendation;
+
+            // Render Independent Dual-Axis & Separated KEX / Signature Cards in Detail Modal
+            const dualBox = document.getElementById('mDualAxisContainer');
+            if (dualBox) {
+                const d = getDualAxisModel(asset);
+                const cardCls = (st) => {
+                    const u = String(st || '').toUpperCase();
+                    if (u === 'CRITICAL') return 'axis-critical';
+                    if (u === 'DANGER') return 'axis-danger';
+                    if (u === 'WARNING') return 'axis-warning';
+                    return 'axis-secure';
+                };
+                const txtCol = (st) => {
+                    const u = String(st || '').toUpperCase();
+                    if (u === 'CRITICAL') return '#ff453a';
+                    if (u === 'DANGER') return '#ff7b72';
+                    if (u === 'WARNING') return '#ffb340';
+                    return '#5cdb7d';
+                };
+                dualBox.innerHTML = `
+                    <div class="dual-axis-grid">
+                        <div class="dual-axis-card ${cardCls(d.classical_axis.status)}">
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:4px;">
+                                <span style="font-size:10.5px; text-transform:uppercase; font-weight:700; color:var(--text-secondary);">Classical Security Axis</span>
+                                <span style="font-family:monospace; font-size:12px; font-weight:800; color:${txtCol(d.classical_axis.status)};">${d.classical_axis.score} / 100 &bull; ${escapeHtml(d.classical_axis.status)}</span>
+                            </div>
+                            <div style="font-size:12px; font-weight:600; color:#fff;">${escapeHtml(d.classical_axis.label)}</div>
+                            <div style="font-size:10.5px; color:var(--text-muted); margin-top:3px;">${escapeHtml(d.classical_axis.detail || 'Independent classical evaluation (not averaged with quantum risk).')}</div>
+                        </div>
+                        <div class="dual-axis-card ${cardCls(d.quantum_axis.status)}">
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:4px;">
+                                <span style="font-size:10.5px; text-transform:uppercase; font-weight:700; color:var(--text-secondary);">Quantum / Cryptanalysis Risk Axis</span>
+                                <span style="font-family:monospace; font-size:12px; font-weight:800; color:${txtCol(d.quantum_axis.status)};">${d.quantum_axis.score} / 100 &bull; ${escapeHtml(d.quantum_axis.status)}</span>
+                            </div>
+                            <div style="font-size:12px; font-weight:600; color:#fff;">${escapeHtml(d.quantum_axis.label)}</div>
+                            <div style="font-size:10.5px; color:var(--text-muted); margin-top:3px;">${escapeHtml(d.quantum_axis.detail || 'Independent quantum risk (RSA & ECC carry equal Shor risk).')}</div>
+                        </div>
+                        <div class="dual-axis-card ${cardCls(d.kex_axis.status)}">
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:4px;">
+                                <span style="font-size:10.5px; text-transform:uppercase; font-weight:700; color:var(--text-secondary);">Key Exchange (KEX / HNDL)</span>
+                                <span style="font-family:monospace; font-size:11.5px; font-weight:700; color:${txtCol(d.kex_axis.status)};">${escapeHtml(d.kex_axis.status)}</span>
+                            </div>
+                            <div style="font-size:12px; font-weight:600; color:#fff;">${escapeHtml(d.kex_axis.label)}</div>
+                            <div style="font-size:10.5px; color:var(--text-muted); margin-top:3px;">${escapeHtml(d.kex_axis.detail || '')}</div>
+                        </div>
+                        <div class="dual-axis-card ${cardCls(d.sig_axis.status)}">
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:4px;">
+                                <span style="font-size:10.5px; text-transform:uppercase; font-weight:700; color:var(--text-secondary);">Signature / Identity (PKI)</span>
+                                <span style="font-family:monospace; font-size:11.5px; font-weight:700; color:${txtCol(d.sig_axis.status)};">${escapeHtml(d.sig_axis.status)}</span>
+                            </div>
+                            <div style="font-size:12px; font-weight:600; color:#fff;">${escapeHtml(d.sig_axis.label)}</div>
+                            <div style="font-size:10.5px; color:var(--text-muted); margin-top:3px;">${escapeHtml(d.sig_axis.detail || '')}</div>
+                        </div>
+                    </div>
+                `;
+            }
 
             // Render Cryptographic Fallback Provenance & Live Handshake Evidence
             renderFallbackEvidence(asset);
@@ -16345,6 +16570,9 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 return
 
         elif path == "/api/inventory":
+            for a in SCANNED_ASSETS:
+                if isinstance(a, dict):
+                    crypto_risk_model.apply_dual_axis_to_asset(a)
             data = json.dumps(SCANNED_ASSETS, ensure_ascii=False, indent=2).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")

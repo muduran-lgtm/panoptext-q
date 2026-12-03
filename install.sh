@@ -211,6 +211,7 @@ mkdir -p "$INSTALL_DIR"
 CORE_MODULES=(
   "server.py"
   "crypto_profiles.py"
+  "crypto_risk_model.py"
   "kek_providers.py"
   "token_manager.py"
   "cert_manager.py"

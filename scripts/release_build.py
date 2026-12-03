@@ -44,6 +44,7 @@ RELEASE_FILES = [
     "requirements.txt",
     "server.py",
     "crypto_profiles.py",
+    "crypto_risk_model.py",
     "kek_providers.py",
     "token_manager.py",
     "cert_manager.py",
