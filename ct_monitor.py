@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
 PANOPTEXT.Q - HNDL Signal Correlation Layer: Certificate Transparency (CT) Monitor
-Faz 1: CT Log İzleme, Akıllı CDN Filtreleme, CA Profilleme & CBOM Korelasyon Motoru
+Phase 1: CT Log Monitoring, Smart CDN Filtering, CA Profiling & CBOM Correlation Engine
 
-Özellikler:
-1. Bağımsız Arka Plan İş Parçacığı (Daemon Thread): Ana HTTP/HTTPS sunucusunu asla bloklamaz.
-2. Certstream WebSocket İstemcisi (Saf Python RFC 6455): Harici kütüphane bağımlılığı yoktur.
-3. crt.sh Yedekleme Motoru: Arka planda timeout ve exponential backoff ile sorgular.
-4. CDN / Bulut Whitelist Koruması: Cloudflare, AWS, Akamai, Google, Fastly yanlış alarmlarını eler.
-5. Yetkili CA Whitelist & Anomali Tespiti: Beklenmeyen CA'dan çıkan sertifikaları anında yakalar.
-6. CBOM Entegrasyonu: Şüpheli sertifikayı CBOM varlığıyla (host/IP/servis) ilişkilendirir.
-7. Canlı Sağlık ve Kalp Atışı (Heartbeat): Sessiz arızaları engellemek için durum göstergesi sunar.
+Features:
+1. Independent Background Daemon Thread: Never blocks the main HTTP/HTTPS server.
+2. Certstream WebSocket Client (Pure Python RFC 6455): Zero external library dependencies.
+3. crt.sh Fallback Engine: Queries in the background with timeout and exponential backoff.
+4. CDN / Cloud Whitelist Protection: Eliminates false alarms from Cloudflare, AWS, Akamai, Google, and Fastly.
+5. Authorized CA Whitelist & Anomaly Detection: Immediately detects certificates issued by unexpected CAs.
+6. CBOM Integration: Correlates suspicious certificates with CBOM assets (host/IP/service).
+7. Live Health & Heartbeat: Exposes live status telemetry to prevent silent failures.
 """
 
 import os
@@ -64,14 +64,14 @@ DEFAULT_CT_CONFIG = {
 }
 
 # ---------------------------------------------------------------------------
-# Global Telemetri ve Durum Havuzu
+# Global Telemetry and State Store
 # ---------------------------------------------------------------------------
 _CT_STATE_LOCK = threading.Lock()
 _CT_CONFIG = dict(DEFAULT_CT_CONFIG)
 _CT_EVENTS = []
 _CT_HEALTH = {
     "status": "OFFLINE",
-    "status_label": "Başlatılmadı",
+    "status_label": "Not Started",
     "last_heartbeat": None,
     "connected_since": None,
     "uptime_seconds": 0,
@@ -89,7 +89,7 @@ _CBOM_ASSETS_PROVIDER = None
 _CT_EVENT_CALLBACK = None
 
 # ---------------------------------------------------------------------------
-# Yapılandırma ve Olay Kalıcılığı (Persistence)
+# Configuration and Event Persistence
 # ---------------------------------------------------------------------------
 def load_ct_config() -> dict:
     global _CT_CONFIG
@@ -102,7 +102,7 @@ def load_ct_config() -> dict:
                 _CT_CONFIG = merged
                 return _CT_CONFIG
         except Exception as e:
-            sys.stderr.write(f"CT yapılandırma yükleme hatası: {e}\n")
+            sys.stderr.write(f"Error loading CT configuration: {e}\n")
     _CT_CONFIG = dict(DEFAULT_CT_CONFIG)
     save_ct_config(_CT_CONFIG)
     return _CT_CONFIG
@@ -115,7 +115,7 @@ def save_ct_config(cfg: dict) -> bool:
             json.dump(_CT_CONFIG, f, indent=2, ensure_ascii=False)
         return True
     except Exception as e:
-        sys.stderr.write(f"CT yapılandırma kaydetme hatası: {e}\n")
+        sys.stderr.write(f"Error saving CT configuration: {e}\n")
         return False
 
 def update_ct_config(cfg: dict) -> dict:
@@ -148,13 +148,13 @@ def save_ct_events():
         with open(CT_EVENTS_FILE, "w", encoding="utf-8") as f:
             json.dump(to_save, f, indent=2, ensure_ascii=False)
     except Exception as e:
-        sys.stderr.write(f"CT olayları kaydetme hatası: {e}\n")
+        sys.stderr.write(f"Error saving CT events: {e}\n")
 
 # ---------------------------------------------------------------------------
-# Eşleme ve Filtreleme Motoru (Domain / CDN / Whitelist)
+# Matching and Filtering Engine (Domain / CDN / Whitelist)
 # ---------------------------------------------------------------------------
 def match_domain(cert_domains: list, monitored_patterns: list) -> str:
-    """Verilen sertifika domain'lerinden herhangi biri izlenen kalıplarla eşleşiyor mu?"""
+    """Check whether any certificate domain matches the monitored patterns."""
     for cd in cert_domains:
         cd_clean = str(cd).strip().lower()
         if not cd_clean:
@@ -172,7 +172,7 @@ def match_domain(cert_domains: list, monitored_patterns: list) -> str:
     return None
 
 def is_cdn_exempted(issuer_str: str, trusted_cdns: list) -> bool:
-    """Sertifika yetkilisi bilinen güvenilir bir CDN / Bulut sağlayıcısına mı ait?"""
+    """Check whether the certificate issuer belongs to a trusted CDN / Cloud provider."""
     iss_low = (issuer_str or "").lower()
     for cdn in trusted_cdns:
         if cdn.lower() in iss_low:
@@ -180,7 +180,7 @@ def is_cdn_exempted(issuer_str: str, trusted_cdns: list) -> bool:
     return False
 
 def is_ca_authorized(issuer_str: str, authorized_cas: list) -> bool:
-    """Sertifika yetkilisi kurumun onaylı CA listesinde var mı?"""
+    """Check whether the certificate issuer is in the organization's authorized CA list."""
     iss_low = (issuer_str or "").lower()
     for ca in authorized_cas:
         if ca.lower() in iss_low:
@@ -188,17 +188,17 @@ def is_ca_authorized(issuer_str: str, authorized_cas: list) -> bool:
     return False
 
 def set_cbom_assets_provider(provider_callable):
-    """CBOM varlıklarını dinamik sorgulamak için callback tanımlar."""
+    """Register a callback to dynamically retrieve CBOM assets."""
     global _CBOM_ASSETS_PROVIDER
     _CBOM_ASSETS_PROVIDER = provider_callable
 
 def set_event_callback(callback_callable):
-    """HNDL / CT olaylarını Syslog veya diğer ileticilere aktarmak için callback tanımlar."""
+    """Register a callback to forward HNDL / CT events to Syslog or other sinks."""
     global _CT_EVENT_CALLBACK
     _CT_EVENT_CALLBACK = callback_callable
 
 def correlate_with_cbom(matched_domain: str) -> dict:
-    """Eşleşen domain'i CBOM'daki taranmış varlıklarla (scanned_assets) bağlar."""
+    """Correlate a matched domain with scanned CBOM assets."""
     if not _CBOM_ASSETS_PROVIDER:
         return {}
     try:
@@ -223,10 +223,10 @@ def correlate_with_cbom(matched_domain: str) -> dict:
     return {}
 
 # ---------------------------------------------------------------------------
-# Olay İşleme ve Alarm Üretimi
+# Event Processing and Alert Generation
 # ---------------------------------------------------------------------------
 def process_ct_certificate(cert_data: dict, source: str = "CERTSTREAM") -> dict:
-    """Gelen sertifikayı izlenen domain'lere, CDN filtresine ve CA whitelist'ine göre denetler."""
+    """Evaluate an incoming certificate against monitored domains, CDN filter, and CA whitelist."""
     global _CT_HEALTH, _CT_EVENTS
 
     leaf = cert_data.get("leaf_cert", {}) or cert_data
@@ -244,12 +244,12 @@ def process_ct_certificate(cert_data: dict, source: str = "CERTSTREAM") -> dict:
     if not matched:
         return None
 
-    # Eşleşme bulundu!
+    # Match found!
     issuer_info = leaf.get("issuer", {})
     if isinstance(issuer_info, dict):
         issuer_str = issuer_info.get("O") or issuer_info.get("CN") or str(issuer_info)
     else:
-        issuer_str = str(issuer_info or "Bilinmeyen CA")
+        issuer_str = str(issuer_info or "Unknown CA")
 
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     event_id = f"CT-EVT-{int(time.time()*1000)%1000000}"
@@ -272,7 +272,7 @@ def process_ct_certificate(cert_data: dict, source: str = "CERTSTREAM") -> dict:
         "issuer_ca": issuer_str,
         "not_after": str(leaf.get("not_after") or leaf.get("validity", {}).get("not_after") or "-"),
         "is_anomaly": is_anomaly,
-        "anomaly_reason": "Beklenmeyen CA (Whitelist Dışı) - Olası MitM / HNDL Hazırlığı" if is_anomaly else "Onaylı CA veya CDN İstisnası",
+        "anomaly_reason": "Unexpected CA (Not Whitelisted) - Potential MitM / HNDL Preparation" if is_anomaly else "Authorized CA or CDN Exemption",
         "severity": "CRITICAL" if is_anomaly else "INFO",
         "cdn_exempted": cdn_ok,
         "ca_authorized": ca_ok,
@@ -292,19 +292,19 @@ def process_ct_certificate(cert_data: dict, source: str = "CERTSTREAM") -> dict:
 
     save_ct_events()
 
-    # Syslog / SIEM Olay İletimi (Yapılandırmada etkinse ve dinleyici tanımlıysa)
+    # Syslog / SIEM Event Forwarding (if enabled in config and callback is registered)
     with _CT_STATE_LOCK:
         fwd_enabled = bool(_CT_CONFIG.get("syslog_forwarding", True))
     if fwd_enabled and _CT_EVENT_CALLBACK:
         try:
             _CT_EVENT_CALLBACK(event_record)
         except Exception as cb_err:
-            sys.stderr.write(f"CT Syslog iletim hatası: {cb_err}\n")
+            sys.stderr.write(f"CT Syslog forwarding error: {cb_err}\n")
 
     return event_record
 
 # ---------------------------------------------------------------------------
-# Saf Python RFC 6455 WebSocket İstemcisi
+# Pure Python RFC 6455 WebSocket Client
 # ---------------------------------------------------------------------------
 def _recv_exact(sock, n):
     buf = bytearray()
@@ -382,7 +382,7 @@ def _send_ws_frame(sock, opcode, payload: bytes):
     sock.sendall(hdr)
 
 # ---------------------------------------------------------------------------
-# Certstream Arka Plan Worker Döngüsü
+# Certstream Background Worker Loop
 # ---------------------------------------------------------------------------
 def _certstream_worker():
     global _CT_HEALTH
@@ -393,7 +393,7 @@ def _certstream_worker():
         if not _CT_CONFIG.get("enabled", True):
             with _CT_STATE_LOCK:
                 _CT_HEALTH["status"] = "STANDBY"
-                _CT_HEALTH["status_label"] = "Devre Dışı (Kullanıcı Tarafından Kapatıldı)"
+                _CT_HEALTH["status_label"] = "Disabled (Turned Off by User)"
             time.sleep(3.0)
             continue
 
@@ -403,7 +403,7 @@ def _certstream_worker():
 
         with _CT_STATE_LOCK:
             _CT_HEALTH["status"] = "CONNECTING"
-            _CT_HEALTH["status_label"] = f"Bağlanıyor ({host}:{port})..."
+            _CT_HEALTH["status_label"] = f"Connecting ({host}:{port})..."
             _CT_HEALTH["last_error"] = None
 
         s = None
@@ -434,7 +434,7 @@ def _certstream_worker():
                 handshake_buf.extend(chunk)
 
             if b"101 Switching Protocols" not in handshake_buf:
-                raise ConnectionError(f"Geçersiz HTTP yanıtı: {handshake_buf[:64]}")
+                raise ConnectionError(f"Invalid HTTP response: {handshake_buf[:64]}")
 
             header_end = handshake_buf.find(b"\r\n\r\n") + 4
             leftover = bytearray(handshake_buf[header_end:])
@@ -445,7 +445,7 @@ def _certstream_worker():
 
             with _CT_STATE_LOCK:
                 _CT_HEALTH["status"] = "ONLINE"
-                _CT_HEALTH["status_label"] = f"Canlı (Certstream Bağlı - {host})"
+                _CT_HEALTH["status_label"] = f"Live (Certstream Connected - {host})"
                 _CT_HEALTH["connected_since"] = now_utc_str
                 _CT_HEALTH["last_heartbeat"] = now_utc_str
 
@@ -495,7 +495,7 @@ def _certstream_worker():
             now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
             with _CT_STATE_LOCK:
                 _CT_HEALTH["status"] = "OFFLINE"
-                _CT_HEALTH["status_label"] = f"Bağlantı Kesildi ({err_str[:40]})"
+                _CT_HEALTH["status_label"] = f"Disconnected ({err_str[:40]})"
                 _CT_HEALTH["last_error"] = f"{now_ts}: {err_str}"
         finally:
             if s:
@@ -509,7 +509,7 @@ def _certstream_worker():
         time.sleep(sleep_dur)
 
 # ---------------------------------------------------------------------------
-# crt.sh Arka Plan Yedekleme / Polling Worker
+# crt.sh Background Fallback / Polling Worker
 # ---------------------------------------------------------------------------
 def _crtsh_worker():
     while not _STOP_EVENT.is_set():
@@ -556,7 +556,7 @@ def _crtsh_worker():
             time.sleep(2.0)
 
 # ---------------------------------------------------------------------------
-# Public API Arayüzü (Ana Sunucu ve Endpointler İçin)
+# Public API Interface (For Main Server and Endpoints)
 # ---------------------------------------------------------------------------
 def start_ct_monitor():
     global _WORKER_THREAD, _CRTSH_THREAD
@@ -572,7 +572,7 @@ def start_ct_monitor():
         _CRTSH_THREAD = threading.Thread(target=_crtsh_worker, name="PanoptextQ-CRTSH", daemon=True)
         _CRTSH_THREAD.start()
 
-    sys.stdout.write("Panoptext.Q HNDL CT Sinyal İzleme Motoru başlatıldı.\n")
+    sys.stdout.write("Panoptext.Q HNDL CT Signal Monitoring Engine started.\n")
 
 def stop_ct_monitor():
     _STOP_EVENT.set()

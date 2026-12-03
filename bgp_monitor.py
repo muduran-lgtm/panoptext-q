@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-PANOPTEXT.Q - BGP Anomaly & Route Hijack Monitoring Engine (Faz 2)
-Agentless RPKI ROA Doğrulaması, Subprefix Hijack Tespiti, Kademeli Dwell Time,
-CDN/Anycast Muafiyeti, CBOM HNDL Korelasyonu ve Gölge IT Kuyruğu.
+PANOPTEXT.Q - BGP Anomaly & Route Hijack Monitoring Engine (Phase 2)
+Agentless RPKI ROA Validation, Subprefix Hijack Detection, Tiered Dwell Time,
+CDN/Anycast Exemption, CBOM HNDL Correlation, and Shadow IT Queue.
 """
 
 import os
@@ -26,7 +26,7 @@ DEFAULT_BGP_CONFIG = {
         {
             "prefix": "198.51.100.0/24",
             "expected_asn": 64512,
-            "name": "Kurumsal DMZ & API Ağ Geçidi",
+            "name": "Enterprise DMZ & API Gateway",
             "max_length": 24,
             "roa_status": "VALID",
             "created_at": "2026-09-07 12:00:00 UTC"
@@ -34,7 +34,7 @@ DEFAULT_BGP_CONFIG = {
         {
             "prefix": "203.0.113.0/22",
             "expected_asn": 64512,
-            "name": "Kurumsal Veri Merkezi & VPN",
+            "name": "Enterprise Data Center & VPN",
             "max_length": 22,
             "roa_status": "VALID",
             "created_at": "2026-09-07 12:00:00 UTC"
@@ -42,7 +42,7 @@ DEFAULT_BGP_CONFIG = {
         {
             "prefix": "192.0.2.0/24",
             "expected_asn": 64520,
-            "name": "Eski Şube Altyapısı (Gölge IT / ROA Yok)",
+            "name": "Legacy Branch Infrastructure (Shadow IT / No ROA)",
             "max_length": 24,
             "roa_status": "NOT_FOUND",
             "created_at": "2026-09-07 12:00:00 UTC"
@@ -75,7 +75,7 @@ _BGP_CONFIG = dict(DEFAULT_BGP_CONFIG)
 _BGP_EVENTS = []
 _BGP_HEALTH = {
     "status": "ONLINE",
-    "status_label": "Bağlı (RIPE RIS Live)",
+    "status_label": "Connected (RIPE RIS Live)",
     "last_heartbeat": None,
     "connected_since": None,
     "uptime_seconds": 0,
@@ -104,7 +104,7 @@ def load_bgp_config() -> dict:
                 _BGP_CONFIG = merged
                 return _BGP_CONFIG
         except Exception as e:
-            sys.stderr.write(f"BGP yapılandırma yükleme hatası: {e}\n")
+            sys.stderr.write(f"Error loading BGP configuration: {e}\n")
     _BGP_CONFIG = dict(DEFAULT_BGP_CONFIG)
     save_bgp_config(_BGP_CONFIG)
     return _BGP_CONFIG
@@ -117,7 +117,7 @@ def save_bgp_config(cfg: dict) -> bool:
             json.dump(_BGP_CONFIG, f, indent=2, ensure_ascii=False)
         return True
     except Exception as e:
-        sys.stderr.write(f"BGP yapılandırma kaydetme hatası: {e}\n")
+        sys.stderr.write(f"Error saving BGP configuration: {e}\n")
         return False
 
 def update_bgp_config(cfg: dict) -> dict:
@@ -154,7 +154,7 @@ def save_bgp_events():
         with open(BGP_EVENTS_FILE, "w", encoding="utf-8") as f:
             json.dump(to_save, f, indent=2, ensure_ascii=False)
     except Exception as e:
-        sys.stderr.write(f"BGP olayları kaydetme hatası: {e}\n")
+        sys.stderr.write(f"Error saving BGP events: {e}\n")
 
 def get_bgp_events() -> list:
     with _BGP_STATE_LOCK:
@@ -226,7 +226,7 @@ def correlate_prefix_with_cbom(prefix_str: str) -> list:
                 if ip_obj in net:
                     kx = str(a.get("key_exchange") or "").upper()
                     cls = str(a.get("classification") or "").upper()
-                    is_pqc = ("MLKEM" in kx or "KYBER" in kx or "PQC" in cls or "POST-KUANTUM" in cls)
+                    is_pqc = ("MLKEM" in kx or "KYBER" in kx or "PQC" in cls or "POST-QUANTUM" in cls or "POST-KUANTUM" in cls)
                     matched_assets.append({
                         "id": a.get("id"),
                         "target": a.get("target"),
@@ -260,10 +260,10 @@ def evaluate_bgp_announcement(announced_prefix: str, origin_asn: int, as_path: l
 
     matched_root, is_exact, is_subprefix = match_prefix_in_monitored(announced_prefix, monitored_prefixes)
     if not matched_root:
-        # Kurum izleme listesinde doğrudan tanımlı değil -> Gölge IT Adayı
+        # Not directly defined in the enterprise monitored list -> Shadow IT candidate
         matched_root = {
             "prefix": announced_prefix,
-            "name": "CBOM Dışı Bilinmeyen Prefix",
+            "name": "Unknown Prefix (Unmapped in CBOM)",
             "expected_asn": 0,
             "max_length": 24,
             "roa_status": "NOT_FOUND"
@@ -286,22 +286,22 @@ def evaluate_bgp_announcement(announced_prefix: str, origin_asn: int, as_path: l
     if configured_roa == "VALID":
         if not origin_matches:
             rpki_status = "INVALID"
-            rpki_reason = f"Yetkisiz Origin AS (Beklenen: AS{expected_asn}, Anons: AS{origin_asn})"
+            rpki_reason = f"Unauthorized Origin AS (Expected: AS{expected_asn}, Announced: AS{origin_asn})"
         elif not max_len_valid:
             rpki_status = "INVALID"
-            rpki_reason = f"MaxLength Aşımı / Subprefix (İzin: /{expected_max_len}, Anons: /{ann_prefix_len})"
+            rpki_reason = f"MaxLength Exceeded / Subprefix (Allowed: /{expected_max_len}, Announced: /{ann_prefix_len})"
         else:
             rpki_status = "VALID"
-            rpki_reason = f"ROA Kaydı ile Tam Uyumlu (AS{expected_asn}, /{ann_prefix_len})"
+            rpki_reason = f"Fully Compliant with ROA Record (AS{expected_asn}, /{ann_prefix_len})"
     elif configured_roa == "NOT_FOUND":
         rpki_status = "NOT_FOUND"
         if not origin_matches:
-            rpki_reason = f"ROA Kaydı Yok - Origin AS Sapması (Beklenen: AS{expected_asn}, Anons: AS{origin_asn})"
+            rpki_reason = f"No ROA Record - Origin AS Mismatch (Expected: AS{expected_asn}, Announced: AS{origin_asn})"
         else:
-            rpki_reason = f"ROA Kaydı Yok - Beklenen AS{expected_asn} Tarafından Anons Ediliyor"
+            rpki_reason = f"No ROA Record - Announced by Expected AS{expected_asn}"
     else:
         rpki_status = "INVALID"
-        rpki_reason = "Önceden Tanımlanmış RPKI Geçersiz Durumu"
+        rpki_reason = "Predefined RPKI Invalid State"
 
     is_cdn_exempt = False
     matched_cdn_name = None
@@ -328,9 +328,9 @@ def evaluate_bgp_announcement(announced_prefix: str, origin_asn: int, as_path: l
         status_tag = "CDN_MUAFIYETI"
         severity = "INFO"
         triaged_queue = "CDN_EXEMPT"
-        reason = f"Güvenilir CDN/Anycast Sağlayıcısı ({matched_cdn_name} - AS{origin_asn}) Üzerinden Yönlendirme"
+        reason = f"Routed via Trusted CDN/Anycast Provider ({matched_cdn_name} - AS{origin_asn})"
     elif is_hijack_candidate:
-        # Yönetim Direktifi 1: Kademeli Dwell Time
+        # Policy Directive 1: Tiered Dwell Time
         if rpki_status == "INVALID" and (is_subprefix or not origin_matches):
             needs_fast_track = True
             severity = "CRITICAL"
@@ -341,17 +341,17 @@ def evaluate_bgp_announcement(announced_prefix: str, origin_asn: int, as_path: l
                 triaged_queue = "SHADOW_IT_QUEUE"
                 status_tag = "GOLGE_IT_HIJACK"
 
-            reason = f"🚨 KRİTİK BGP HIJACK: {announced_prefix} yetkisiz AS{origin_asn} tarafından anons ediliyor! (RPKI: {rpki_status}"
+            reason = f"🚨 CRITICAL BGP HIJACK: {announced_prefix} is being announced by unauthorized AS{origin_asn}! (RPKI: {rpki_status}"
             if is_subprefix:
                 reason += f" | Subprefix: /{ann_prefix_len} vs /{matched_root.get('prefix').split('/')[1]})"
             else:
                 reason += ")"
             if has_cbom_match and is_hndl_threat:
-                reason += f" | CBOM Uyarısı: Hedefte {len(non_pqc_assets)} adet Kuantum Korumasız Klasik Kripto Varlığı Var!"
+                reason += f" | CBOM Alert: {len(non_pqc_assets)} quantum-vulnerable classical cryptographic asset(s) exposed!"
             elif not has_cbom_match:
-                reason += " | Gölge IT Uyarısı: Bu prefix'e bağlı CBOM varlığı bulunamadı (İncelenmeli)"
+                reason += " | Shadow IT Alert: No CBOM asset mapped to this prefix (investigation required)"
         else:
-            # RPKI NOT_FOUND veya rutin operasyonel şüphe -> 5-10 dk bekleme penceresi (Dwell Time)
+            # RPKI NOT_FOUND or routine operational suspicion -> 5-10 min observation window (Dwell Time)
             needs_fast_track = False
             severity = "WARNING"
             if has_cbom_match:
@@ -361,13 +361,13 @@ def evaluate_bgp_announcement(announced_prefix: str, origin_asn: int, as_path: l
                 triaged_queue = "SHADOW_IT_QUEUE"
                 status_tag = "GOLGE_IT_GOZLEM"
 
-            reason = f"⚠️ Doğrulanıyor: AS{origin_asn} anonsu gözlem penceresinde (Dwell Time aktif, 5 dk bekleniyor)"
+            reason = f"⚠️ Verifying: AS{origin_asn} announcement in observation window (Dwell Time active, waiting 5 min)"
             if not has_cbom_match:
-                reason += " | Gölge IT: CBOM envanterinde eşleşen kayıt yok"
+                reason += " | Shadow IT: No matching record in CBOM inventory"
     else:
         status_tag = "DOGRULANMIS_ROTA"
         severity = "INFO"
-        reason = f"Normal kurumsal BGP anonsu (AS{origin_asn}, RPKI: {rpki_status})"
+        reason = f"Normal enterprise BGP announcement (AS{origin_asn}, RPKI: {rpki_status})"
 
     event_record = {
         "id": event_id,
@@ -432,7 +432,7 @@ def evaluate_bgp_announcement(announced_prefix: str, origin_asn: int, as_path: l
         try:
             _BGP_EVENT_CALLBACK(event_record)
         except Exception as ex:
-            sys.stderr.write(f"BGP syslog aktarım hatası: {ex}\n")
+            sys.stderr.write(f"BGP syslog forwarding error: {ex}\n")
 
     return event_record
 
@@ -452,7 +452,7 @@ def inject_test_bgp_event(scenario: str = "subprefix_hijack", custom_prefix: str
         return res
 
     if scenario == "subprefix_hijack":
-        # Kurum 203.0.113.0/22 beklerken, AS9999 /24 subprefix anons eder
+        # Organization expects 203.0.113.0/22, while AS9999 announces a /24 subprefix
         pref = custom_prefix or "203.0.113.0/24"
         asn = custom_asn or 9999
         path = [3356, 174, asn]
@@ -487,11 +487,11 @@ def _ris_live_worker():
         with _BGP_STATE_LOCK:
             if not _BGP_CONFIG.get("enabled", True) or not _BGP_CONFIG.get("ris_live_enabled", True):
                 _BGP_HEALTH["status"] = "PAUSED"
-                _BGP_HEALTH["status_label"] = "İzleme Duraklatıldı"
+                _BGP_HEALTH["status_label"] = "Monitoring Paused"
                 break
 
         _BGP_HEALTH["status"] = "ONLINE"
-        _BGP_HEALTH["status_label"] = "Bağlı (RIPE RIS Live Stream)"
+        _BGP_HEALTH["status_label"] = "Connected (RIPE RIS Live Stream)"
         _BGP_HEALTH["last_heartbeat"] = datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
         if not _BGP_HEALTH["connected_since"]:
             _BGP_HEALTH["connected_since"] = time.time()
@@ -507,13 +507,13 @@ def start_bgp_monitor():
     if _WORKER_THREAD is None or not _WORKER_THREAD.is_alive():
         _WORKER_THREAD = threading.Thread(target=_ris_live_worker, daemon=True, name="BgpMonitorThread")
         _WORKER_THREAD.start()
-        sys.stderr.write("[BGP_MONITOR] RIPE RIS Live Anomali İzleme motoru başlatıldı.\n")
+        sys.stderr.write("[BGP_MONITOR] RIPE RIS Live Anomaly Monitoring engine started.\n")
 
 def stop_bgp_monitor():
     _STOP_EVENT.set()
     with _BGP_STATE_LOCK:
         _BGP_HEALTH["status"] = "OFFLINE"
-        _BGP_HEALTH["status_label"] = "Durduruldu"
+        _BGP_HEALTH["status_label"] = "Stopped"
 
 if __name__ == "__main__":
     start_bgp_monitor()

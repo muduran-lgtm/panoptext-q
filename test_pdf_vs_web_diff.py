@@ -459,7 +459,7 @@ class TestPDFVsWebDiff(unittest.TestCase):
         }
         pdf_no_probes = generate_pdf_findings_report([test_asset], template_config=cfg_no_probes)
         text_no_probes = extract_pdf_full_text(pdf_no_probes)
-        self.assertNotIn(normalize_string("simule edilen istemci (ja3)"), normalize_string(text_no_probes))
+        self.assertNotIn(normalize_string("simulated client (ja3)"), normalize_string(text_no_probes))
 
         # 2. Probelar açık yapılandırma
         cfg_with_probes = {
@@ -471,7 +471,7 @@ class TestPDFVsWebDiff(unittest.TestCase):
         }
         pdf_with_probes = generate_pdf_findings_report([test_asset], template_config=cfg_with_probes)
         text_with_probes = extract_pdf_full_text(pdf_with_probes)
-        self.assertIn(normalize_string("simule edilen istemci (ja3)"), normalize_string(text_with_probes))
+        self.assertIn(normalize_string("simulated client (ja3)"), normalize_string(text_with_probes))
 
     def test_custom_disclaimer_and_footer_in_pdf(self):
         """Özel yasal sorumluluk reddi ve alt bilgi metninin PDF'e eklendiğini doğrular."""

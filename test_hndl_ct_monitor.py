@@ -116,7 +116,7 @@ class TestHNDLCTMonitor(unittest.TestCase):
         self.assertFalse(event["ca_authorized"])
         self.assertFalse(event["cdn_exempted"])
         self.assertEqual(event["severity"], "CRITICAL")
-        self.assertIn("Beklenmeyen CA", event["anomaly_reason"])
+        self.assertIn("Unexpected CA", event["anomaly_reason"])
 
         # Saglik durumunda alarm sayisi artmali
         status = ct_monitor.get_ct_status()

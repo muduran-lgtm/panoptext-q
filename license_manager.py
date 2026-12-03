@@ -82,7 +82,7 @@ def load_license_state():
                         _license_state.update(saved)
                         _license_state["fingerprint"] = fingerprint
             except Exception as e:
-                sys.stderr.write(f"[LICENSE] license.json okunamadı: {e}\n")
+                sys.stderr.write(f"[LICENSE] Failed to read license.json: {e}\n")
 
 def save_license_state():
     """Saves current license state to disk."""
@@ -91,7 +91,7 @@ def save_license_state():
             with open(LICENSE_FILE, "w", encoding="utf-8") as f:
                 json.dump(_license_state, f, indent=2, ensure_ascii=False)
         except Exception as e:
-            sys.stderr.write(f"[LICENSE] license.json yazılamadı: {e}\n")
+            sys.stderr.write(f"[LICENSE] Failed to write license.json: {e}\n")
 
 def is_license_active() -> bool:
     """
@@ -109,7 +109,7 @@ def is_license_active() -> bool:
                 exp_dt = datetime.fromisoformat(exp_clean)
                 if datetime.now(timezone.utc) > exp_dt:
                     _license_state["status"] = "EXPIRED"
-                    _license_state["error_message"] = "Lisans kullanım süresi dolmuştur."
+                    _license_state["error_message"] = "License has expired."
                     return False
             except Exception:
                 pass
@@ -158,7 +158,7 @@ def _http_request(url: str, method: str = "GET", data: dict = None, license_key:
             parsed = {"errors": [{"detail": raw or str(e)}]}
         return e.code, parsed
     except Exception as e:
-        return 0, {"errors": [{"detail": f"Keygen sunucusuna bağlanılamadı: {str(e)}"}]}
+        return 0, {"errors": [{"detail": f"Unable to connect to Keygen server: {str(e)}"}]}
 
 def activate_license(license_key: str) -> tuple[bool, str]:
     """
@@ -167,7 +167,7 @@ def activate_license(license_key: str) -> tuple[bool, str]:
     """
     key = license_key.strip()
     if not key:
-        return False, "Lisans anahtarı boş bırakılamaz."
+        return False, "License key cannot be empty."
 
     fingerprint = get_machine_fingerprint()
 
@@ -186,7 +186,7 @@ def activate_license(license_key: str) -> tuple[bool, str]:
         return False, resp["errors"][0]["detail"]
 
     if status_code not in [200, 422]:
-        err = resp.get("errors", [{}])[0].get("detail", "Lisans doğrulanamadı.")
+        err = resp.get("errors", [{}])[0].get("detail", "License validation failed.")
         return False, err
 
     data = resp.get("data") or {}
@@ -195,12 +195,12 @@ def activate_license(license_key: str) -> tuple[bool, str]:
     attrs = data.get("attributes") or {}
 
     if not license_id:
-        err = resp.get("errors", [{}])[0].get("detail", "Geçersiz lisans anahtarı.")
+        err = resp.get("errors", [{}])[0].get("detail", "Invalid license key.")
         return False, err
 
     # Check if license itself is suspended or expired
     if attrs.get("status") != "ACTIVE":
-        return False, f"Lisans aktif durumda değil (Durum: {attrs.get('status')})."
+        return False, f"License is not active (Status: {attrs.get('status')})."
 
     val_code = meta.get("code")
     is_valid = meta.get("valid", False)
@@ -242,17 +242,17 @@ def activate_license(license_key: str) -> tuple[bool, str]:
             # Check for machine limit exceeded
             err_code = m_resp.get("errors", [{}])[0].get("code")
             if err_code == "MACHINE_LIMIT_EXCEEDED":
-                return False, "Bu lisans anahtarı zaten başka bir sunucu/cihazda aktif edilmiştir. 1 lisans sadece 1 sistemde kullanılabilir."
-            err_msg = m_resp.get("errors", [{}])[0].get("detail", "Makine aktivasyon sınırı aşıldı.")
+                return False, "This license key is already activated on another server/device. Each license can only be used on 1 system."
+            err_msg = m_resp.get("errors", [{}])[0].get("detail", "Machine activation limit exceeded.")
             return False, err_msg
         else:
-            err_msg = m_resp.get("errors", [{}])[0].get("detail", "Cihaz aktivasyonu başarısız oldu.")
+            err_msg = m_resp.get("errors", [{}])[0].get("detail", "Device activation failed.")
             return False, err_msg
     elif val_code == "FINGERPRINT_SCOPE_MISMATCH":
-        return False, "Bu lisans başka bir donanım parmak izine kilitlidir. İkinci bir sunucuda çalıştırılamaz."
+        return False, "This license is locked to a different hardware fingerprint and cannot run on a second server."
     else:
-        detail = meta.get("detail", "Lisans bu sistem için doğrulanamadı.")
-        return False, f"Lisans doğrulama hatası: {detail}"
+        detail = meta.get("detail", "License could not be validated for this system.")
+        return False, f"License validation error: {detail}"
 
     # Step 3: Successfully activated! Update state
     with _license_lock:
@@ -260,14 +260,14 @@ def activate_license(license_key: str) -> tuple[bool, str]:
         _license_state["key"] = key
         _license_state["license_id"] = license_id
         _license_state["machine_id"] = machine_id or _license_state.get("machine_id")
-        _license_state["name"] = attrs.get("name", "Kurumsal Lisans")
+        _license_state["name"] = attrs.get("name", "Enterprise License")
         _license_state["expiry"] = attrs.get("expiry")
         _license_state["last_validated"] = datetime.now(timezone.utc).isoformat()
         _license_state["next_check_in"] = attrs.get("nextCheckIn")
         _license_state["error_message"] = None
 
     save_license_state()
-    return True, "Panoptext.Q lisansı başarıyla doğrulandı ve bu sunucuya bağlandı."
+    return True, "Panoptext.Q license successfully validated and bound to this server."
 
 def validate_online() -> bool:
     """Re-validates the existing active license online against Keygen."""
@@ -303,7 +303,7 @@ def validate_online() -> bool:
     else:
         with _license_lock:
             _license_state["status"] = "INVALID"
-            _license_state["error_message"] = meta.get("detail", "Lisans doğrulanamadı.")
+            _license_state["error_message"] = meta.get("detail", "License validation failed.")
         save_license_state()
         return False
 
@@ -327,7 +327,7 @@ def deactivate_license() -> tuple[bool, str]:
         _license_state["days_remaining"] = 0
 
     save_license_state()
-    return True, "Lisans bu sunucudan kaldırıldı. Sistem lisanssız moda geçti."
+    return True, "License deactivated from this server. System is now in unlicensed mode."
 
 def _heartbeat_loop():
     """Background thread for daily check-in and heartbeat."""
@@ -340,7 +340,7 @@ def _heartbeat_loop():
             try:
                 validate_online()
             except Exception as e:
-                sys.stderr.write(f"[LICENSE HEARTBEAT] Kontrol hatası: {e}\n")
+                sys.stderr.write(f"[LICENSE HEARTBEAT] Check-in error: {e}\n")
 
 def init_license_manager():
     """Initializes license manager and background check-in heartbeat."""
@@ -352,7 +352,7 @@ def init_license_manager():
             try:
                 validate_online()
             except Exception as e:
-                sys.stderr.write(f"[LICENSE STARTUP] Çevrimiçi doğrulama yapılamadı: {e}\n")
+                sys.stderr.write(f"[LICENSE STARTUP] Online verification failed: {e}\n")
         threading.Thread(target=_startup_verify, daemon=True).start()
 
     if _heartbeat_thread is None or not _heartbeat_thread.is_alive():

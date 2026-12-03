@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# PANOPTEXT.Q - Kaldirma ve Temizleme Betigi (uninstall.sh)
+# PANOPTEXT.Q - Uninstallation and Cleanup Script (uninstall.sh)
 # ==============================================================================
 
 set -euo pipefail
@@ -14,16 +14,16 @@ while [[ $# -gt 0 ]]; do
     --purge) PURGE=true; shift ;;
     --user) USER_MODE=true; shift ;;
     -h|--help)
-      echo "Kullanim: sudo ./uninstall.sh [--purge] [--user]"
+      echo "Usage: sudo ./uninstall.sh [--purge] [--user]"
       exit 0
       ;;
-    *) echo "[!] Bilinmeyen parametre: $1"; exit 1 ;;
+    *) echo "[!] Unknown parameter: $1"; exit 1 ;;
   esac
 done
 
 if [ "$USER_MODE" = false ]; then
   if [ "$(id -u)" -ne 0 ]; then
-    echo "[!] HATA: Sistem servisini kaldirmak icin root yetkisi gereklidir."
+    echo "[!] ERROR: Root privileges are required to remove the system service."
     exit 1
   fi
   systemctl stop panoptextq.service >/dev/null 2>&1 || true
@@ -39,8 +39,8 @@ fi
 
 if [ "$PURGE" = true ]; then
   rm -rf "$INSTALL_DIR"
-  echo "[OK] Tum dosyalar ve yapilandirma silindi."
+  echo "[OK] All files and configuration have been removed."
 else
-  echo "[i] Yapilandirma ve anahtar dosyalari korundu: $INSTALL_DIR"
+  echo "[i] Configuration and key files preserved: $INSTALL_DIR"
 fi
 exit 0

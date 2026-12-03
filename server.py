@@ -60,12 +60,12 @@ def validate_scan_target_host(value: str) -> str:
     (prevents argument injection into openssl s_client / ping).
     """
     if not isinstance(value, str):
-        raise ValueError("Geçersiz hedef host değeri.")
+        raise ValueError("Invalid target host value.")
     cleaned = value.strip()
     if not cleaned or len(cleaned) > 255 or cleaned.startswith("-"):
-        raise ValueError("Geçersiz veya güvensiz hedef host/SNI formatı.")
+        raise ValueError("Invalid or unsafe target host/SNI format.")
     if any(ch in cleaned for ch in ("\x00", "\r", "\n", "\t", " ", "/", "\\", ";", "|", "&", "$", "`")):
-        raise ValueError("Hedef host/SNI geçersiz karakterler içeriyor.")
+        raise ValueError("Target host/SNI contains invalid characters.")
     # Allow bracketed or bare IPv4/IPv6
     bare = cleaned[1:-1] if (cleaned.startswith("[") and cleaned.endswith("]")) else cleaned
     try:
@@ -75,7 +75,7 @@ def validate_scan_target_host(value: str) -> str:
         pass
     if _SAFE_HOSTNAME_RE.match(cleaned):
         return cleaned
-    raise ValueError(f"Geçersiz hedef host/SNI formatı: {cleaned!r}")
+    raise ValueError(f"Invalid target host/SNI format: {cleaned!r}")
 
 
 def parse_content_length(header_value, max_bytes: int = MAX_POST_BODY_BYTES):
@@ -88,11 +88,11 @@ def parse_content_length(header_value, max_bytes: int = MAX_POST_BODY_BYTES):
     try:
         length = int(str(header_value).strip())
     except (TypeError, ValueError):
-        return False, 400, "Geçersiz Content-Length başlığı."
+        return False, 400, "Invalid Content-Length header."
     if length < 0:
-        return False, 400, "Negatif Content-Length değeri geçersizdir."
+        return False, 400, "Negative Content-Length value is invalid."
     if length > max_bytes:
-        return False, 413, f"İstek gövdesi izin verilen üst sınırı ({max_bytes} bayt) aşıyor."
+        return False, 413, f"Request body exceeds maximum allowed size ({max_bytes} bytes)."
     return True, 200, length
 CERT_FILE = os.environ.get("PANOPTEXTQ_CERT_FILE", os.path.join(BASE_DIR, "cert.pem"))
 KEY_FILE = os.environ.get("PANOPTEXTQ_KEY_FILE", os.path.join(BASE_DIR, "key.pem"))
@@ -111,13 +111,13 @@ MTLS_CA_FILE = os.environ.get("PANOPTEXTQ_MTLS_CA_FILE", "").strip()
 TLS_FALLBACK_TRACKER = None
 
 # ---------------------------------------------------------------------------
-# Veri Havuzları (Sıfır Dummy Veri - Yalnızca Gerçek Taramalar ve Görevler)
+# Data Stores (Zero Dummy Data - Real Scans and Tasks Only)
 # ---------------------------------------------------------------------------
 SCANNED_ASSETS = []
 SCHEDULED_TASKS = []
 
 # ---------------------------------------------------------------------------
-# 1. ARGON2ID PAROLA HASH MOTORU (RFC 9106 & ZORUNLU libsodium - PBKDF2 Fallback YOK)
+# 1. ARGON2ID PASSWORD HASH ENGINE (RFC 9106 & MANDATORY libsodium - NO PBKDF2 Fallback)
 # ---------------------------------------------------------------------------
 class Argon2idHasher:
     def __init__(self, library_paths=None):
@@ -208,7 +208,7 @@ class Argon2idHasher:
 PASSWORD_HASHER = Argon2idHasher()
 
 # ---------------------------------------------------------------------------
-# 2. KMS / HSM ANAHTAR YÖNETİMİ & ZARF ŞİFRELEME (Soyut KEK Sağlayıcı Katmanı)
+# 2. KMS / HSM KEY MANAGEMENT & ENVELOPE ENCRYPTION (Abstract KEK Provider Layer)
 # ---------------------------------------------------------------------------
 class KMSHSMManager:
     def __init__(self, kek_provider: kek_providers.KEKProvider = None, vault_file: str = None):
@@ -239,7 +239,7 @@ class KMSHSMManager:
                     self.save_vault(data)
                 return data
             except Exception as e:
-                sys.stderr.write(f"KMS metadata okunamadı: {e}\n")
+                sys.stderr.write(f"Failed to read KMS metadata: {e}\n")
 
         initial_vault = {
             "hsm_provider": self.kek_provider.provider_name,
@@ -256,7 +256,7 @@ class KMSHSMManager:
                     "timestamp": now_str,
                     "action": "HSM_INITIALIZE",
                     "key_id": active_key_id,
-                    "details": f"KEK sağlayıcısı ({self.kek_provider.provider_type}) ve 256-bit Master KEK başlatıldı."
+                    "details": f"Initialized KEK provider ({self.kek_provider.provider_type}) and 256-bit Master KEK."
                 }
             ]
         }
@@ -271,7 +271,7 @@ class KMSHSMManager:
                 json.dump(sanitized, f, indent=2, ensure_ascii=False)
             os.chmod(self.vault_file, 0o600)
         except Exception as e:
-            sys.stderr.write(f"KMS metadata kaydedilemedi: {e}\n")
+            sys.stderr.write(f"Failed to save KMS metadata: {e}\n")
 
     def log_audit(self, action, details):
         self.vault["total_crypto_ops"] = self.vault.get("total_crypto_ops", 0) + 1
@@ -305,7 +305,7 @@ class KMSHSMManager:
         wrapped_dek = aesgcm_kek.encrypt(nonce_kek, dek, b"DEK_WRAP")
 
         self.vault["master_key_id"] = key_id
-        self.log_audit("ENVELOPE_ENCRYPT", f"Context: {context_label} ({len(plaintext_bytes)} bayt)")
+        self.log_audit("ENVELOPE_ENCRYPT", f"Context: {context_label} ({len(plaintext_bytes)} bytes)")
         return {
             "key_id": key_id,
             "wrapped_dek": base64.b64encode(nonce_kek + wrapped_dek).decode("ascii"),
@@ -337,7 +337,7 @@ class KMSHSMManager:
 
         self.vault["master_key_id"] = new_id
         self.vault["rotated_at"] = now_str
-        self.log_audit("KEY_ROTATION", f"Master KEK anahtarı döndürüldü: {old_id} -> {new_id}")
+        self.log_audit("KEY_ROTATION", f"Master KEK key rotated: {old_id} -> {new_id}")
         self.save_vault(self.vault)
         return new_id
 
@@ -359,7 +359,7 @@ class KMSHSMManager:
             "pqc_hybrid_kex": ":".join(ACTIVE_TLS_PROFILE["groups"]),
             "symmetric_cipher": ":".join(ACTIVE_TLS_PROFILE["ciphersuites"]),
             "password_kdf": "Argon2id (RFC 9106, libsodium mandatory - no PBKDF2 fallback)",
-            "tls_version": "TLS 1.3 Zorunlu (TLS 1.0, 1.1, 1.2 ve Statik RSA Devre Dışı)",
+            "tls_version": "TLS 1.3 Mandatory (TLS 1.0, 1.1, 1.2, and Static RSA Disabled)",
             "cert_source": ACTIVE_CERT_INFO.get("source", os.environ.get("PANOPTEXTQ_CERT_SOURCE", "self-signed")),
             "mtls_mode": MTLS_MODE,
             "token_ttl_seconds": TOKEN_MANAGER.ttl_seconds if "TOKEN_MANAGER" in globals() else token_manager.DEFAULT_TOKEN_TTL_SECONDS,
@@ -369,7 +369,7 @@ class KMSHSMManager:
 KMS_MANAGER = KMSHSMManager()
 
 # ---------------------------------------------------------------------------
-# 3. KULLANICI KİMLİK DOĞRULAMA & OTURUM YÖNETİMİ
+# 3. USER AUTHENTICATION & SESSION MANAGEMENT
 # ---------------------------------------------------------------------------
 def save_users(users_dict):
     try:
@@ -377,7 +377,7 @@ def save_users(users_dict):
             json.dump(users_dict, f, indent=2, ensure_ascii=False)
         os.chmod(USERS_FILE, 0o600)
     except Exception as e:
-        sys.stderr.write(f"Kullanıcı veri tabanı yazılamadı: {e}\n")
+        sys.stderr.write(f"Failed to write user database: {e}\n")
 
 def load_users():
     need_save = False
@@ -387,7 +387,7 @@ def load_users():
             with open(USERS_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
         except Exception as e:
-            sys.stderr.write(f"Kullanıcı dosyası okunamadı: {e}\n")
+            sys.stderr.write(f"Failed to read user file: {e}\n")
 
     if "admin" not in data:
         env_pass = os.environ.get("PANOPTEXTQ_ADMIN_PASSWORD", "").strip()
@@ -398,7 +398,7 @@ def load_users():
         data["admin"] = {
             "username": "admin",
             "password_hash": PASSWORD_HASHER.hash(env_pass),
-            "role": "Sistem Yöneticisi (Admin)",
+            "role": "System Administrator (Admin)",
             "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
             "is_system": True
         }
@@ -445,54 +445,72 @@ def generate_grounded_narrative(asset: dict) -> dict:
     cipher_name = str(asset.get("cipher_name") or "")
     cipher_upper = cipher_name.upper()
     kex_status = str(asset.get("kex_status") or "")
-    pub_key_desc = str(asset.get("pub_key_desc") or asset.get("pub_key_type") or "Klasik Açık Anahtar")
-    secret_bits = int(asset.get("secret_bits") or 128)
+    pub_key_desc = str(asset.get("pub_key_desc") or asset.get("pub_key_type") or "Classical Public Key")
+    secret_bits = int(asset["secret_bits"]) if asset.get("secret_bits") not in (None, "") else 128
     fallback_det = bool(asset.get("fallback_detected"))
     fallback_scsv = asset.get("fallback_scsv", True)
     fallback_version = str(asset.get("fallback_version") or "")
     fallback_cipher = str(asset.get("fallback_cipher") or "")
 
-    # 1. Operasyonel Altyapı
+    # 1. Operational Infrastructure
     if is_ops:
         return {
-            "hndl_verdict": f"{act_srv or 'DNS'} (Port {port}), kullanıcı verisi taşımayan operasyonel ağ altyapı protokolüdür. Asimetrik oturum anahtarı tutmadığından kuantum Harvest Now, Decrypt Later (HNDL) asimetrik anahtar kırılma tehdidi bulunmamaktadır.",
-            "recommendation": "DNS/NTP operasyonel trafiği kurumsal ağlarda normal kabul edilir. Kritik gizlilik ve veri bütünlüğü için DNSSEC veya DoT/DoH Post-Kuantum hibrit KEX (FIPS 203) değerlendirilebilir.",
-            "weakest_link_summary": "Operasyonel altyapı protokolü (kullanıcı verisi taşımaz, HNDL riski içermez)."
+            "hndl_verdict": f"{act_srv or 'DNS'} (Port {port}) is an operational network infrastructure protocol that carries no user data. Because it does not hold asymmetric session keys, there is no quantum Harvest Now, Decrypt Later (HNDL) asymmetric key-breaking threat.",
+            "recommendation": "Operational DNS/NTP traffic is considered normal on enterprise networks. For critical confidentiality and data integrity, consider DNSSEC or DoT/DoH with Post-Quantum hybrid KEX (FIPS 203).",
+            "weakest_link_summary": "Operational infrastructure protocol (carries no user data; no HNDL risk)."
         }
 
-    # 2. Port Uyuşmazlığı / Anomali
-    if "UYUŞMAZLIK" in dpi_sig or "Uyuşmazlık" in sev_lbl:
+    # 2. Port Mismatch / Anomaly
+    if (
+        "MISMATCH" in dpi_sig.upper()
+        or "MISMATCH" in sev_lbl.upper()
+        or "UYU\u015eMAZLIK" in dpi_sig.upper()
+        or "UYU\u015eMAZLIK" in sev_lbl.upper()
+    ):
         return {
-            "hndl_verdict": f"Port {port} üzerinde beklenen kurumsal servis ile dönen paket içeriği arasında protokol uyuşmazlığı tespit edilmiştir ({dpi_sig}). Standart dışı port kullanımı yetkisiz tünelleme, gölge BT veya arka kapı şüphesi oluşturmaktadır.",
-            "recommendation": f"Ağ analisti tarafından {target} üzerindeki paket trafiği tcpdump/Wireshark ile incelenmeli, servisin kurumsal yetkilendirmesi doğrulanmalıdır.",
-            "weakest_link_summary": f"Zayıf Halka: Port {port} beklenmeyen servis yanıtı verdi. Şüpheli tünel veya arka kapı riski."
+            "hndl_verdict": f"A protocol mismatch was detected on port {port} between the expected enterprise service and the returned packet payload ({dpi_sig}). Non-standard port usage indicates potential unauthorized tunneling, shadow IT, or backdoor activity.",
+            "recommendation": f"A network analyst should inspect packet traffic on {target} with tcpdump/Wireshark and verify enterprise authorization for the service.",
+            "weakest_link_summary": f"Weakest Link: Port {port} returned an unexpected service response. Suspected tunnel or backdoor risk."
         }
 
-    # 3. HTTP Düz Metin
-    if "HTTP" in act_srv or "HTTP" in tls_ver or "ŞİFRESİZ" in tls_ver or (port in (80, 8080, 8096) and not ("TLS" in tls_ver.upper() or "TLS" in cipher_upper)):
+    # 3. HTTP Cleartext / Plaintext
+    if (
+        "HTTP" in act_srv
+        or "HTTP" in tls_ver
+        or "UNENCRYPTED" in tls_ver.upper()
+        or "CLEARTEXT" in tls_ver.upper()
+        or "PLAINTEXT" in tls_ver.upper()
+        or "\u015e\u0130FRES\u0130Z" in tls_ver.upper()
+        or (port in (80, 8080, 8096) and not ("TLS" in tls_ver.upper() or "TLS" in cipher_upper))
+    ):
         return {
-            "hndl_verdict": f"Bu hedefte hiçbir kriptografik şifreleme uygulanmamaktadır ({act_srv or 'HTTP/1.1'} - 0-bit). Ağ trafiği düz metin (plaintext) olarak akmakta olup aradaki adam (MitM) saldırılarıyla dinlenebilir ve değiştirilebilir.",
-            "recommendation": "Derhal HTTPS/TLS 1.3 yapılandırın. Düz metin HTTP portunu güvenli TLS portuna yönlendirin (HTTP 301 Redirect) ve HSTS zorunlu kılın.",
-            "weakest_link_summary": f"Zayıf Halka: Şifresiz Düz Metin İletim ({act_srv or 'HTTP'}). Ağ trafiği tamamen açık akmaktadır."
+            "hndl_verdict": f"No cryptographic encryption is applied on this target ({act_srv or 'HTTP/1.1'} - 0-bit). Network traffic flows in plaintext and can be intercepted and modified via Man-in-the-Middle (MitM) attacks.",
+            "recommendation": "Immediately configure HTTPS/TLS 1.3. Redirect the plaintext HTTP port to a secure TLS port (HTTP 301 Redirect) and enforce HSTS.",
+            "weakest_link_summary": f"Weakest Link: Unencrypted Plaintext Transmission ({act_srv or 'HTTP'}). Network traffic flows completely exposed."
         }
 
-    # 4. SSH Servisi
+    # 4. SSH Service
     if "SSH" in act_srv or "SSH" in tls_ver or port == 22:
         return {
-            "hndl_verdict": "SSH-2.0 el sıkışması klasik anahtar değişimi (Diffie-Hellman / ECDH) ve klasik sunucu anahtarı (RSA/ECDSA) kullanmaktadır. Kaydedilen oturumlar gelecekte Shor algoritması ile kuantum bilgisayarla çözülebilir (HNDL). Simetrik tünel şifrelemesi ise Grover saldırılarına karşı yeterli güvenlik uzayı sunar.",
-            "recommendation": "OpenSSH 9.0+ sürümünde varsayılan olan sntrup761x25519-sha512@openssh.com veya ML-KEM post-kuantum anahtar takasını etkinleştirin. Klasik RSA/DSA anahtarlarını PQC veya Ed25519 ile güncelleyin.",
-            "weakest_link_summary": "Zayıf Halka: SSH-2.0 klasik anahtar değişimi (Diffie-Hellman / ECDH) Shor algoritmasıyla kuantum bilgisayarlar karşısında savunmasızdır."
+            "hndl_verdict": "The SSH-2.0 handshake uses classical key exchange (Diffie-Hellman / ECDH) and a classical server host key (RSA/ECDSA). Recorded sessions can be decrypted in the future using Shor's algorithm on a quantum computer (HNDL). Symmetric tunnel encryption provides an adequate security margin against Grover's algorithm.",
+            "recommendation": "Enable post-quantum key exchange such as sntrup761x25519-sha512@openssh.com (default in OpenSSH 9.0+) or ML-KEM. Upgrade classical RSA/DSA host keys to PQC or Ed25519.",
+            "weakest_link_summary": "Weakest Link: SSH-2.0 classical key exchange (Diffie-Hellman / ECDH) is vulnerable to quantum computers via Shor's algorithm."
         }
 
-    # 5. Bilinmeyen İkili Akış / Analist Kuyruğu
-    if asset.get("classification") == "UNCERTAIN_REVIEW" or asset.get("analyst_queue") or "Bilinmeyen" in act_srv:
+    # 5. Unknown Binary Stream / Analyst Queue
+    if (
+        asset.get("classification") == "UNCERTAIN_REVIEW"
+        or asset.get("analyst_queue")
+        or "Unknown" in act_srv
+        or "Bilinmeyen" in act_srv
+    ):
         return {
-            "hndl_verdict": f"Port {port} üzerinde tanınmayan ikili akış tespit edilmiştir. DPI imzası bilinen kurumsal protokollerle eşleşmediğinden şifreleme katmanı ve oturum güvenliği doğrulanamamıştır (Analist Kuyruğuna Sevk Edildi).",
-            "recommendation": "Tescilli IoT veya özel uygulama protokolünün pcap analizi yapılmalı, tescilli şifreleme ve PQC migrasyon durumu doğrulanmalıdır.",
-            "weakest_link_summary": f"Zayıf Halka: Port {port} üzerinde tanınmayan ikili akış. Kriptografik yapı doğrulanamadı (Analist Kuyruğuna Sevk Edildi)."
+            "hndl_verdict": f"An unrecognized binary stream was detected on port {port}. Because the DPI signature does not match known enterprise protocols, the encryption layer and session security could not be verified (Assigned to Analyst Queue).",
+            "recommendation": "Perform pcap analysis on this proprietary IoT or custom application protocol to verify custom encryption and PQC migration status.",
+            "weakest_link_summary": f"Weakest Link: Unrecognized binary stream on port {port}. Cryptographic posture could not be verified (Assigned to Analyst Queue)."
         }
 
-    # 6. TLS El Sıkışması
+    # 6. TLS Handshake
     has_pqc_kex = any(p in kex_status.upper() for p in ["MLKEM", "KYBER", "X25519MLKEM", "FIPS 203"])
     has_pqc_cert = any(p in pub_key_desc.upper() for p in ["ML-DSA", "DILITHIUM", "FALCON", "SLH-DSA", "FIPS 204"])
     is_null_cipher = "NULL" in cipher_upper or "NONE" in cipher_upper or "PLAIN" in cipher_upper or secret_bits == 0
@@ -504,93 +522,93 @@ def generate_grounded_narrative(asset: dict) -> dict:
 
     if is_null_cipher:
         return {
-            "hndl_verdict": f"Bu hedefte hiçbir şifreleme uygulanmamaktadır ({cipher_name or 'NULL'} - 0-bit). Trafik düz metin olarak iletilmektedir.",
-            "recommendation": "Derhal güvenli bir TLS 1.3 konfigürasyonuna geçin ve düz metin şifrelemeyi kapatın.",
-            "weakest_link_summary": "Zayıf Halka: Şifreleme Yok / Düz Metin (0-bit). Ağ trafiği hiçbir şifreleme olmadan iletilmektedir."
+            "hndl_verdict": f"No encryption is applied on this target ({cipher_name or 'NULL'} - 0-bit). Traffic is transmitted in plaintext.",
+            "recommendation": "Immediately migrate to a secure TLS 1.3 configuration and disable plaintext cipher suites.",
+            "weakest_link_summary": "Weakest Link: No Encryption / Plaintext (0-bit). Network traffic is transmitted without any encryption."
         }
 
     if is_legacy_cipher:
         return {
-            "hndl_verdict": f"Bu hedefte klasik olarak kırılmış ciphersuite ({cipher_name}) kullanılmaktadır. Kuantum tehdidine gerek kalmadan geleneksel saldırılarla dinlenebilir ve deşifre edilebilir.",
-            "recommendation": f"Güvensiz {cipher_name} ciphersuite'ini derhal devre dışı bırakın ve TLS 1.3'e geçin.",
-            "weakest_link_summary": f"Zayıf Halka: Klasik kırılmış ciphersuite ({cipher_name})."
+            "hndl_verdict": f"This target uses a classically broken ciphersuite ({cipher_name}). Traffic can be intercepted and decrypted with conventional attacks without requiring a quantum computer.",
+            "recommendation": f"Immediately disable the insecure {cipher_name} ciphersuite and migrate to TLS 1.3.",
+            "weakest_link_summary": f"Weakest Link: Classically broken ciphersuite ({cipher_name})."
         }
 
     if is_weak_key:
         return {
-            "hndl_verdict": f"Sunucu sertifikası yetersiz anahtar uzunluğuna sahiptir ({pub_key_desc}). Klasik bilgisayarlarla dahi kırılabilir.",
-            "recommendation": "Sunucu sertifikasını en az RSA-3072 veya NIST FIPS 204 kuantum dirençli imza ile yenileyin.",
-            "weakest_link_summary": f"Zayıf Halka: Yetersiz sertifika anahtarı ({pub_key_desc})."
+            "hndl_verdict": f"The server certificate has an insufficient key length ({pub_key_desc}). It can be broken even by classical computers.",
+            "recommendation": "Renew the server certificate with at least RSA-3072 or a NIST FIPS 204 quantum-resistant signature.",
+            "weakest_link_summary": f"Weakest Link: Insufficient certificate key strength ({pub_key_desc})."
         }
 
-    # Post-Kuantum KEX Var (Modern PQC / Hibrit)
+    # Post-Quantum KEX Present (Modern PQC / Hybrid)
     if has_pqc_kex:
         if has_pqc_cert and not fallback_det:
             return {
-                "hndl_verdict": f"Bu hedef uçtan uca kuantum korumalıdır. Anahtar takasında NIST FIPS 203 ({kex_status}), sertifika imzasında NIST FIPS 204 ({pub_key_desc}) ve {cipher_name} uygulanmaktadır. Protokol geri çekilme (fallback) kapalıdır. Hem pasif HNDL hem de aktif Shor sahtecilik tehditlerine karşı tam güvence sağlanmıştır.",
-                "recommendation": "Mevcut kuantum korumalı mimariyi sürdürün ve anahtar rotasyon politikalarını düzenli uygulayın.",
-                "weakest_link_summary": "Tüm kriptografik bileşenler kuantum sonrası standartlara uygundur."
+                "hndl_verdict": f"This target is end-to-end quantum-protected (PQC Compliant). It uses NIST FIPS 203 ({kex_status}) for key exchange, NIST FIPS 204 ({pub_key_desc}) for certificate signatures, and {cipher_name}. Protocol fallback is disabled, providing full assurance against both passive HNDL and active Shor forgery threats.",
+                "recommendation": "Maintain the current quantum-protected architecture and enforce regular key rotation policies.",
+                "weakest_link_summary": "All cryptographic components comply with post-quantum standards."
             }
         elif fallback_det:
             fb_tag = fallback_version or "TLS 1.2"
             if fallback_scsv:
-                scsv_text = "RFC 7507 TLS_FALLBACK_SCSV downgrade koruması teyit edilmiştir; aktif aradaki adam (MitM) saldırganlarının modern istemcileri geriye düşürmesi engellenmektedir (bu durum geri çekilme riskini hafifletmektedir)."
-                weakest_text = f"Zayıf Halka: {fb_tag} Fallback destekleniyor; ancak RFC 7507 SCSV ile aktif downgrade engellenmiştir."
+                scsv_text = "RFC 7507 TLS_FALLBACK_SCSV downgrade protection is confirmed; active Man-in-the-Middle (MitM) attackers are prevented from forcing modern clients to downgrade (mitigating fallback risk)."
+                weakest_text = f"Weakest Link: {fb_tag} Fallback is supported; however, RFC 7507 SCSV blocks active downgrade."
             else:
-                scsv_text = "DİKKAT: RFC 7507 TLS_FALLBACK_SCSV koruması tespit edilmemiştir; aradaki adam saldırganı el sıkışmayı zorla düşürerek PQC korumasını baypas edebilir (+10 ceza puanı uygulandı)."
-                weakest_text = f"Zayıf Halka: {fb_tag} Fallback ({fallback_cipher or 'Destekli'}) ve SCSV koruması YOK (+10 ceza). Saldırgan el sıkışmayı düşürebilir."
+                scsv_text = "WARNING: RFC 7507 TLS_FALLBACK_SCSV protection was not detected; a Man-in-the-Middle attacker can force a handshake downgrade to bypass PQC protection (+10 penalty points applied)."
+                weakest_text = f"Weakest Link: {fb_tag} Fallback ({fallback_cipher or 'Supported'}) with NO SCSV protection (+10 penalty). An attacker can force a downgrade."
 
-            cert_text = f"Sunucu sertifikası ({pub_key_desc}) klasik açık anahtar kullandığı için Shor algoritmasıyla taklit edilebilir." if not has_pqc_cert else "Sunucu sertifikası post-kuantum güvenlidir."
+            cert_text = f"Because the server certificate ({pub_key_desc}) uses a classical public key, it can be impersonated via Shor's algorithm." if not has_pqc_cert else "The server certificate is post-quantum safe."
 
             return {
                 "hndl_verdict": (
-                    f"Hedef sunucu TLS 1.3 el sıkışmasında NIST FIPS 203 hibrit post-kuantum anahtar takası ({kex_status}) "
-                    f"ve güçlü simetrik şifreleme ({cipher_name}) sunmaktadır. "
-                    f"Pasif oturum dinleme ve kaydetme (HNDL) riski birincil oturumda önlenmiştir. "
-                    f"Sunucu eski istemciler için {fb_tag} geri çekilmeye (fallback: {fallback_cipher or 'izinli'}) olanak tanımaktadır. "
+                    f"The target server offers NIST FIPS 203 hybrid post-quantum key exchange ({kex_status}) "
+                    f"and strong symmetric encryption ({cipher_name}) during the TLS 1.3 handshake. "
+                    f"Passive session capture and decryption (HNDL) risk is mitigated on the primary session. "
+                    f"The server permits {fb_tag} protocol fallback ({fallback_cipher or 'allowed'}) for legacy clients. "
                     f"{scsv_text} {cert_text}"
                 ),
                 "recommendation": (
-                    f"1. En Zayıf Halkayı Kapatın: Sunucuda {fb_tag} ve eski protokolleri ({fallback_cipher or ''}) devre dışı bırakarak yalnızca TLS 1.3'ü zorunlu kılın. "
-                    f"2. Sertifika Altyapısını Güncelleyin: Açık anahtar ve kimlik katmanındaki Shor riskini gidermek için sunucu sertifikasını NIST FIPS 204 (ML-DSA) hibrit imza ile yenileyin."
+                    f"1. Close the Weakest Link: Disable {fb_tag} and legacy protocols ({fallback_cipher or 'legacy suites'}) on the server to enforce TLS 1.3 exclusively. "
+                    f"2. Upgrade Certificate Infrastructure: Renew the server certificate with a NIST FIPS 204 (ML-DSA) hybrid signature to eliminate Shor risk at the public-key and identity layer."
                 ),
                 "weakest_link_summary": weakest_text
             }
         else:
             return {
                 "hndl_verdict": (
-                    f"Hedefte TLS 1.3 zorunlu kılınmış, protokol geri çekilme (fallback) kapatılmıştır. "
-                    f"NIST FIPS 203 hibrit anahtar takası ({kex_status}) ve {cipher_name} ile pasif oturum kaydetme (HNDL) riski önlenmiştir. "
-                    f"ANCAK sunucu sertifikası ({pub_key_desc}) klasik kriptografi kullandığı için Shor algoritması karşısında savunmasızdır. "
-                    f"Kimlik doğrulama katmanı kuantuma dayanıklı değildir."
+                    f"TLS 1.3 is enforced on this target and protocol fallback is disabled. "
+                    f"Passive session capture (HNDL) risk is mitigated via NIST FIPS 203 hybrid key exchange ({kex_status}) and {cipher_name}. "
+                    f"HOWEVER, the server certificate ({pub_key_desc}) uses classical cryptography and remains vulnerable to Shor's algorithm. "
+                    f"The authentication layer is not quantum-resistant."
                 ),
                 "recommendation": (
-                    f"Mevcut TLS 1.3 FIPS 203 hibrit anahtar takasını koruyun. Açık anahtar ve kimlik katmanındaki Shor riskini gidermek için "
-                    f"sunucu sertifikasını NIST FIPS 204 (ML-DSA) hibrit imza ile güncelleyin."
+                    f"Retain the current TLS 1.3 FIPS 203 hybrid key exchange. To address Shor risk at the public-key and identity layer, "
+                    f"upgrade the server certificate to a NIST FIPS 204 (ML-DSA) hybrid signature."
                 ),
-                "weakest_link_summary": f"Zayıf Halka: Sunucu sertifikası ({pub_key_desc}) klasik açık anahtar kullanıyor; Shor algoritmasıyla taklit edilebilir."
+                "weakest_link_summary": f"Weakest Link: Server certificate ({pub_key_desc}) uses a classical public key; vulnerable to impersonation via Shor's algorithm."
             }
 
-    # Klasik KEX
+    # Classical KEX
     fb_tag = fallback_version or "TLS 1.2"
     if fallback_det:
         if fallback_scsv:
-            scsv_info = "RFC 7507 TLS_FALLBACK_SCSV downgrade koruması aktiftir (zorla geriye düşürme engellenir)."
-            weakest_text = f"Zayıf Halka: Klasik KEX ({kex_status}) ve {fb_tag} Fallback (SCSV Korumalı)."
+            scsv_info = "RFC 7507 TLS_FALLBACK_SCSV downgrade protection is active (forced downgrades are blocked)."
+            weakest_text = f"Weakest Link: Classical KEX ({kex_status}) and {fb_tag} Fallback (SCSV Protected)."
         else:
-            scsv_info = "DİKKAT: TLS_FALLBACK_SCSV koruması tespit edilmemiştir (+10 ceza)."
-            weakest_text = f"Zayıf Halka: {fb_tag} Fallback ve SCSV koruması YOK."
-        fb_info = f" Ayrıca hedefte {fb_tag} geri çekilme ({fallback_cipher or 'destekli'}) tespit edilmiştir. {scsv_info}"
+            scsv_info = "WARNING: TLS_FALLBACK_SCSV protection was not detected (+10 penalty)."
+            weakest_text = f"Weakest Link: {fb_tag} Fallback with NO SCSV protection."
+        fb_info = f" In addition, {fb_tag} fallback ({fallback_cipher or 'supported'}) was detected on this target. {scsv_info}"
     else:
-        fb_info = " Geri çekilme (fallback) kapalıdır."
-        weakest_text = f"Zayıf Halka: Sunucu sertifikası ({pub_key_desc}) ve klasik KEX ({kex_status}) Shor karşısında kırılgandır."
+        fb_info = " Protocol fallback is disabled."
+        weakest_text = f"Weakest Link: Server certificate ({pub_key_desc}) and classical KEX ({kex_status}) are vulnerable to Shor's algorithm."
 
     return {
         "hndl_verdict": (
-            f"Bu hedefin anahtar takası ({kex_status}) ve sunucu sertifikası ({pub_key_desc}) klasik kriptografi kullanmaktadır. "
-            f"Şu anda kaydedilen oturumlar gelecekte Shor algoritması ile kuantum bilgisayarlar karşısında çözülecektir (Harvest Now, Decrypt Later).{fb_info}"
+            f"This target's key exchange ({kex_status}) and server certificate ({pub_key_desc}) rely on classical cryptography. "
+            f"Sessions captured today can be decrypted in the future by quantum computers running Shor's algorithm (Harvest Now, Decrypt Later).{fb_info}"
         ),
-        "recommendation": f"NIST FIPS 203 (X25519MLKEM768) ile hibrit anahtar takasına geçin. Statik RSA ve eski protokolleri tamamen kapatıp TLS 1.3 zorunlu kılın.",
+        "recommendation": "Migrate to hybrid key exchange with NIST FIPS 203 (X25519MLKEM768). Completely disable static RSA and legacy protocols, and enforce TLS 1.3.",
         "weakest_link_summary": weakest_text
     }
 
@@ -615,49 +633,70 @@ def audit_narrative_ground_truth(asset: dict) -> list[str]:
     fallback_det = bool(asset.get("fallback_detected"))
     fallback_scsv = asset.get("fallback_scsv", True)
     fallback_version = str(asset.get("fallback_version") or "")
-    sec_bits = int(asset.get("secret_bits") or 128)
+    sec_bits = int(asset["secret_bits"]) if asset.get("secret_bits") not in (None, "") else 128
     tls_ver = str(asset.get("tls_version") or "")
 
-    # 1. Kırılmış / Güvensiz Ciphersuite İddiası Denetimi:
+    # 1. Broken / Insecure Ciphersuite Claim Audit:
     if not is_broken_cipher(cipher_name) and cipher_name:
-        pattern1 = rf"kırılmış\s+(?:algoritmalar|ciphersuite|şifreler|algoritma)[^.]*{re.escape(cipher_name)}"
-        pattern2 = rf"\({re.escape(cipher_name)}\)[^.]*kırılmış"
+        pattern1 = rf"(?:broken|k\u0131r\u0131lm\u0131\u015f)\s+(?:algorithms?|ciphersuites?|ciphers?|algoritmalar|algoritma|\u015fifreler)[^.]*{re.escape(cipher_name)}"
+        pattern2 = rf"\({re.escape(cipher_name)}\)[^.]*(?:broken|k\u0131r\u0131lm\u0131\u015f)"
         if re.search(pattern1, full_narrative, re.IGNORECASE) or re.search(pattern2, full_narrative, re.IGNORECASE):
-            violations.append(f"Kırılmamış güvenli ciphersuite ({cipher_name}) anlatıda kırılmış olarak iddia edilmiş!")
+            violations.append(f"Unbroken secure ciphersuite ({cipher_name}) is falsely claimed to be broken in the narrative!")
 
-    # 2. Fallback İddiası Denetimi:
+    # 2. Fallback Claim Audit:
     if not fallback_det:
-        if "FALLBACK KULLANILMAKTADIR" in full_narrative_upper or \
-           "FALLBACK TESPİT EDİLMİŞTİR" in full_narrative_upper or \
-           re.search(r"TLSv?1\.[012]\s+fallback\s+kullanılmaktadır", full_narrative, re.IGNORECASE):
-            violations.append("Ham veride fallback tespit edilmediği halde anlatıda fallback iddiası yer alıyor!")
+        if (
+            "FALLBACK IS USED" in full_narrative_upper
+            or "FALLBACK WAS DETECTED" in full_narrative_upper
+            or "FALLBACK DETECTED" in full_narrative_upper
+            or "FALLBACK KULLANILMAKTADIR" in full_narrative_upper
+            or "FALLBACK TESP\u0130T ED\u0130LM\u0130\u015eT\u0130R" in full_narrative_upper
+            or re.search(r"TLSv?1\.[012]\s+fallback\s+(?:is\s+used|was\s+detected|kullan\u0131lmaktad\u0131r)", full_narrative, re.IGNORECASE)
+        ):
+            violations.append("Narrative claims protocol fallback is present even though raw telemetry detected no fallback!")
 
     if fallback_det:
         if re.search(r"TLSv?1\.0\s+fallback", full_narrative, re.IGNORECASE) and "1.0" not in fallback_version:
-            violations.append(f"Ham veride fallback sürümü {fallback_version} iken anlatıda TLS 1.0 fallback iddia edilmiş!")
+            violations.append(f"Raw telemetry fallback version is {fallback_version}, yet narrative claims TLS 1.0 fallback!")
 
-    # 3. SCSV Downgrade Koruma Denetimi:
+    # 3. SCSV Downgrade Protection Audit:
     if fallback_det:
         if fallback_scsv:
-            if "SCSV KORUMASI YOK" in full_narrative_upper or \
-               "SCSV TESPİT EDİLMEDİ" in full_narrative_upper or \
-               "ENGELSİZCE GERİYE DÜŞÜREBİLİR" in full_narrative_upper:
-                violations.append("Ham veride TLS_FALLBACK_SCSV aktif olduğu halde anlatıda SCSV olmadığı iddia edilmiş!")
+            if (
+                "NO SCSV PROTECTION" in full_narrative_upper
+                or "SCSV PROTECTION WAS NOT DETECTED" in full_narrative_upper
+                or "SCSV NOT DETECTED" in full_narrative_upper
+                or "SCSV KORUMASI YOK" in full_narrative_upper
+                or "SCSV TESP\u0130T ED\u0130LMED\u0130" in full_narrative_upper
+                or "ENGELS\u0130ZCE GER\u0130YE D\u00dc\u015e\u00dcREB\u0130L\u0130R" in full_narrative_upper
+            ):
+                violations.append("Raw telemetry shows TLS_FALLBACK_SCSV is active, yet narrative claims SCSV is missing!")
         else:
-            if "SCSV KORUMALI" in full_narrative_upper or "SCSV AKTİFTİR" in full_narrative_upper:
-                violations.append("Ham veride SCSV olmadığı halde anlatıda SCSV korumalı olduğu iddia edilmiş!")
+            if (
+                "SCSV PROTECTED" in full_narrative_upper
+                or "SCSV DOWNGRADE PROTECTION IS ACTIVE" in full_narrative_upper
+                or "SCSV DOWNGRADE PROTECTION IS CONFIRMED" in full_narrative_upper
+                or "SCSV KORUMALI" in full_narrative_upper
+                or "SCSV AKT\u0130FT\u0130R" in full_narrative_upper
+            ):
+                violations.append("Raw telemetry shows SCSV is absent, yet narrative claims SCSV protection is active!")
 
-    # 4. Şifresiz / Düz Metin İddiası Denetimi:
+    # 4. Unencrypted / Plaintext Claim Audit:
     if ("TLS" in tls_ver.upper() or sec_bits >= 128) and not (is_broken_cipher(cipher_name) or "NULL" in cipher_name.upper() or sec_bits == 0):
-        if "ŞİFRELEME UYGULANMAMAKTADIR" in full_narrative_upper or \
-           "ŞİFRESİZ DÜZ METİN İLETİM" in full_narrative_upper or \
-           "HİÇBİR ŞİFRELEME UYGULANMAMAKTADIR" in full_narrative_upper:
-            violations.append("Varlık TLS ile şifreli olduğu halde anlatıda şifresiz düz metin aktarımı iddia edilmiş!")
+        if (
+            "NO ENCRYPTION IS APPLIED" in full_narrative_upper
+            or "NO CRYPTOGRAPHIC ENCRYPTION IS APPLIED" in full_narrative_upper
+            or "UNENCRYPTED PLAINTEXT TRANSMISSION" in full_narrative_upper
+            or "\u015e\u0130FRELEME UYGULANMAMAKTADIR" in full_narrative_upper
+            or "\u015e\u0130FRES\u0130Z D\u00dcZ MET\u0130N \u0130LET\u0130M" in full_narrative_upper
+            or "H\u0130\u00c7B\u0130R \u015e\u0130FRELEME UYGULANMAMAKTADIR" in full_narrative_upper
+        ):
+            violations.append("Asset is encrypted with TLS, yet narrative claims unencrypted plaintext transmission!")
 
-    # 5. TLS 1.0/1.1 AEAD Protokol-Ciphersuite Tutarlılığı:
+    # 5. TLS 1.0/1.1 AEAD Protocol-Ciphersuite Consistency:
     if fallback_det and ("1.0" in fallback_version or "1.1" in fallback_version):
         if re.search(r"TLSv?1\.[01]\s+(?:fallback:?\s*)?[^.]*(?:CHACHA|GCM|POLY1305)", full_narrative, re.IGNORECASE):
-            violations.append(f"TLS 1.0/1.1 için AEAD ciphersuite iddiası anlatıda tespit edildi ({fallback_version})!")
+            violations.append(f"AEAD ciphersuite claim detected in narrative for TLS 1.0/1.1 ({fallback_version})!")
 
     return violations
 
@@ -680,13 +719,13 @@ def verify_and_sanitize_narratives(asset: dict) -> dict:
         post_violations = audit_narrative_ground_truth(asset)
         if post_violations:
             asset["classification"] = "UNCERTAIN_REVIEW"
-            asset["classification_label"] = "İNCELEME: Analist Kuyruğuna Alındı"
+            asset["classification_label"] = "REVIEW: Assigned to Analyst Queue"
             asset["severity"] = "MEDIUM"
-            asset["severity_label"] = "ORTA (Analist İncelemesi)"
+            asset["severity_label"] = "MEDIUM (Analyst Review)"
             asset["analyst_queue"] = True
             asset["review_required"] = True
-            asset["hndl_verdict"] = "Anlatı ve ham telemetri tutarsızlığı tespit edildiği için bulgu otomatik olarak analist inceleme kuyruğuna alınmıştır."
-            asset["recommendation"] = "Sistem ve kriptografi analisti ham telemetri verilerini manuel olarak doğrulamalıdır."
+            asset["hndl_verdict"] = "Because an inconsistency between the narrative and raw telemetry was detected, this finding was automatically placed in the analyst review queue."
+            asset["recommendation"] = "A systems and cryptography analyst should manually verify the raw telemetry data."
             asset["ground_truth_verified"] = False
         else:
             asset["ground_truth_verified"] = True
@@ -706,14 +745,14 @@ def audit_fallback_provenance_and_patterns(asset: dict, all_assets: list = None)
 
     flags = []
     status = "VERIFIED_AUTHENTIC"
-    badge = "Doğrulanmış Canlı El Sıkışma Kanıtı"
-    explanation = "Tüm protokol denemeleri canlı soket el sıkışmalarıyla kaydedilmiş ve teyit edilmiştir."
+    badge = "Verified Live Handshake Evidence"
+    explanation = "All protocol probes were recorded and confirmed via live socket handshakes."
 
     if not fb_det:
         audit_res = {
             "status": "NO_FALLBACK",
-            "badge": "Yalnızca TLS 1.3 Zorunlu (Fallback Yok)",
-            "explanation": "Hedef yalnızca TLS 1.3 kabul etmekte, eski protokollere geriye çekilmeye izin vermemektedir.",
+            "badge": "TLS 1.3 Enforced Only (No Fallback)",
+            "explanation": "Target accepts TLS 1.3 exclusively and does not allow fallback to legacy protocols.",
             "flags": [],
             "evidence_count": len(probes),
             "is_live_proven": bool(evidence.get("is_real_probe"))
@@ -721,10 +760,10 @@ def audit_fallback_provenance_and_patterns(asset: dict, all_assets: list = None)
         asset["provenance_audit"] = audit_res
         return audit_res
 
-    # 1. Kriptografik Protokol Uyumsuzluğu (TLS 1.0/1.1 + AEAD):
+    # 1. Cryptographic Protocol Mismatch (TLS 1.0/1.1 + AEAD):
     is_aead = any(a in fb_cipher.upper() for a in ["CHACHA", "GCM", "POLY1305", "CCM"])
     if ("1.0" in fb_ver or "1.1" in fb_ver) and is_aead:
-        flags.append(f"PROTOKOL_UYUMSUZLUĞU: {fb_ver} AEAD şifreleme ({fb_cipher}) desteklemez.")
+        flags.append(f"PROTOCOL_MISMATCH: {fb_ver} does not support AEAD cipher ({fb_cipher}).")
         c_by_ver = asset.get("ciphers_by_version") or {}
         real_c = c_by_ver.get(fb_ver)
         if not real_c:
@@ -737,9 +776,9 @@ def audit_fallback_provenance_and_patterns(asset: dict, all_assets: list = None)
         if real_c and not any(a in real_c.upper() for a in ["CHACHA", "GCM", "POLY1305", "CCM"]):
             asset["fallback_cipher"] = real_c
             fb_cipher = real_c
-            flags.append(f"DÜZELTİLDİ: Canlı soket el sıkışmasından gerçek {fb_ver} ciphersuite'i ({real_c}) uygulandı.")
+            flags.append(f"CORRECTED: Applied actual {fb_ver} ciphersuite ({real_c}) from live socket handshake.")
 
-    # 2. Çapraz Sunucu Ciphersuite Tekrarı Denetimi:
+    # 2. Cross-Server Ciphersuite Repetition Audit:
     shared_targets = []
     if all_assets and fb_cipher:
         for other in all_assets:
@@ -754,21 +793,21 @@ def audit_fallback_provenance_and_patterns(asset: dict, all_assets: list = None)
     if shared_targets:
         has_real_evidence = bool(evidence.get("is_real_probe") and len(probes) > 0)
         if has_real_evidence:
-            badge = "Bağımsız Aktif Soket Teyitli (Şablon Değil)"
+            badge = "Independently Confirmed via Active Socket (Non-Template)"
             explanation = (
-                f"Bu fallback ciphersuite ({fb_cipher}) diğer hedeflerde de ({', '.join(shared_targets[:2])}) tespit edilmiştir; "
-                f"ancak her hedef için bağımsız IP adresi ({asset.get('resolved_ip')}) ve canlı soket el sıkışma telemetrisi "
-                f"ile ayrı ayrı teyit edilmiştir (BoringSSL/Cloudflare ECDSA tercihi)."
+                f"This fallback ciphersuite ({fb_cipher}) was also observed on other targets ({', '.join(shared_targets[:2])}); "
+                f"however, it was independently confirmed for each target via its resolved IP ({asset.get('resolved_ip')}) and live socket handshake telemetry "
+                f"(BoringSSL/Cloudflare ECDSA preference)."
             )
             status = "PROVEN_INDEPENDENT_MATCH"
         else:
-            badge = "Şüpheli Şablon Tekrarı (İnceleme Gerekli)"
-            explanation = f"Bu ciphersuite başka hedeflerde bağımsız handshake kanıtı olmaksızın tekrarlanmıştır; şablon şüphesi bulunmaktadır."
+            badge = "Suspected Template Repetition (Review Required)"
+            explanation = "This ciphersuite was repeated across other targets without independent handshake evidence; template reuse is suspected."
             status = "SUSPICIOUS_REPETITION"
-            flags.append("Şablon Tekrarı Şüphesi: Bağımsız soket kanıtı eksik.")
+            flags.append("Suspected Template Repetition: Independent socket evidence is missing.")
     else:
-        badge = "Doğrulanmış Canlı El Sıkışma Kanıtı"
-        explanation = f"Sunucu ile gerçekleştirilen canlı soket el sıkışmasıyla {fb_ver} ({fb_cipher}) teyit edilmiştir."
+        badge = "Verified Live Handshake Evidence"
+        explanation = f"Confirmed {fb_ver} ({fb_cipher}) via a live socket handshake with the target server."
 
     audit_res = {
         "status": status,
@@ -792,7 +831,7 @@ def ensure_asset_score_breakdown(asset):
     port = asset.get("port")
     is_ops = bool(asset.get("is_operational") or (port in (53, 123) and ("DNS" in act_srv or "DNS" in tls_ver or "NTP" in act_srv)))
 
-    # Mevcut TLS kırılımı varsa ve matematiksel toplamı tam tutarlıysa ve doğrulanmışsa kullan
+    # Use existing TLS breakdown if mathematically consistent and verified
     sb = asset.get("score_breakdown")
     if asset.get("ground_truth_verified") and not audit_narrative_ground_truth(asset) and sb and isinstance(sb, dict) and sb.get("components"):
         c_sum = sum(float(c.get("risk_points", 0)) for c in sb["components"])
@@ -813,177 +852,195 @@ def ensure_asset_score_breakdown(asset):
                 parts.append(f"{tag} ({prefix}{pts})")
             comps_str = " + ".join(parts)
             if c_sum > 100:
-                sb["formula"] = f"{comps_str} = {int(round(c_sum))} → 100 Risk Skoru (Tavan Sınırı)"
+                sb["formula"] = f"{comps_str} = {int(round(c_sum))} -> 100 Risk Score (Cap Limit)"
             else:
-                sb["formula"] = f"{comps_str} = {int(round(sb_tot))} Risk Skoru"
+                sb["formula"] = f"{comps_str} = {int(round(sb_tot))} Risk Score"
             return asset
 
-    # 1. Operasyonel Altyapı
+    # 1. Operational Infrastructure
     if is_ops:
         new_sb = {
             "total_risk": risk,
             "weakest_link_detected": False,
-            "weakest_link_summary": "Operasyonel altyapı protokolü (kullanıcı verisi taşımaz, HNDL riski içermez).",
-            "formula": f"Operasyonel Altyapı Temel Riski = {int(round(risk))} Risk Skoru",
+            "weakest_link_summary": "Operational infrastructure protocol (carries no user data; no HNDL risk).",
+            "formula": f"Operational Infrastructure Base Risk = {int(round(risk))} Risk Score",
             "components": [
                 {
                     "id": "operational_base",
-                    "title": "Altyapı Protokolü (DNS/NTP)",
-                    "category": "Operasyonel Ağ",
+                    "title": "Infrastructure Protocol (DNS/NTP)",
+                    "category": "Operational Network",
                     "value": f"{act_srv or 'DNS'} (Port {port or 53})",
                     "risk_points": risk,
                     "status": "SECURE",
-                    "status_label": "HNDL Riski Yok",
-                    "explanation": "Kullanıcı verisi içermeyen operasyonel ağ protokolü; asimetrik oturum anahtarı tutmadığından kuantum HNDL tehdidi bulunmamaktadır."
+                    "status_label": "No HNDL Risk",
+                    "explanation": "Operational network protocol carrying no user data; holds no asymmetric session keys, so there is no quantum HNDL threat."
                 }
             ]
         }
 
-    # 2. Port Uyuşmazlığı / Anomali
-    elif "UYUŞMAZLIK" in str(asset.get("dpi_signature") or "") or "Uyuşmazlık" in str(asset.get("severity_label") or ""):
+    # 2. Port Mismatch / Anomaly
+    elif (
+        "MISMATCH" in str(asset.get("dpi_signature") or "").upper()
+        or "MISMATCH" in str(asset.get("severity_label") or "").upper()
+        or "UYU\u015eMAZLIK" in str(asset.get("dpi_signature") or "").upper()
+        or "UYU\u015eMAZLIK" in str(asset.get("severity_label") or "").upper()
+    ):
         new_sb = {
             "total_risk": 70.0,
             "weakest_link_detected": True,
-            "weakest_link_summary": f"Zayıf Halka: Port {port} beklenmeyen servis yanıtı verdi. Şüpheli tünel veya arka kapı riski.",
-            "formula": "Port Uyuşmazlığı (40) + Kripto Belirsizliği (+30) = 70 Risk Skoru",
+            "weakest_link_summary": f"Weakest Link: Port {port} returned an unexpected service response. Suspected tunnel or backdoor risk.",
+            "formula": "Port Mismatch (40) + Crypto Uncertainty (+30) = 70 Risk Score",
             "components": [
                 {
                     "id": "port_mismatch",
-                    "title": "Protokol & Port Uyuşmazlığı",
-                    "category": "Anomali Tespiti",
-                    "value": f"Port {port} Servis Uyuşmazlığı",
+                    "title": "Protocol & Port Mismatch",
+                    "category": "Anomaly Detection",
+                    "value": f"Port {port} Service Mismatch",
                     "risk_points": 40.0,
                     "status": "DANGER",
-                    "status_label": "Anormal Ağ Davranışı",
-                    "explanation": "Standart dışı port kullanımı yetkisiz tünelleme, gölge BT veya güvenlik kontrollerini atlatma girişimini işaret edebilir."
+                    "status_label": "Anomalous Network Behavior",
+                    "explanation": "Non-standard port usage may indicate unauthorized tunneling, shadow IT, or an attempt to bypass security controls."
                 },
                 {
                     "id": "tunnel_risk",
-                    "title": "Doğrulanamayan Kriptografik Yapı",
-                    "category": "Tescilli Tünel",
-                    "value": "Uyuşmazlık Kaynaklı Belirsizlik",
+                    "title": "Unverified Cryptographic Structure",
+                    "category": "Proprietary Tunnel",
+                    "value": "Mismatch-Induced Uncertainty",
                     "risk_points": 30.0,
                     "status": "WARNING",
-                    "status_label": "Analist İncelemesi Gerekli",
-                    "explanation": "Beklenmeyen protokol davranışı nedeniyle oturum güvenliği ve şifreleme parametreleri doğrulanamamıştır."
+                    "status_label": "Analyst Review Required",
+                    "explanation": "Due to unexpected protocol behavior, session security and encryption parameters could not be verified."
                 }
             ]
         }
 
-    # 3. HTTP Düz Metin
-    elif "HTTP" in act_srv or "HTTP" in tls_ver or "ŞİFRESİZ" in tls_ver or port in (80, 8080, 8096):
+    # 3. HTTP Cleartext / Plaintext
+    elif (
+        "HTTP" in act_srv
+        or "HTTP" in tls_ver
+        or "UNENCRYPTED" in tls_ver.upper()
+        or "CLEARTEXT" in tls_ver.upper()
+        or "PLAINTEXT" in tls_ver.upper()
+        or "\u015e\u0130FRES\u0130Z" in tls_ver.upper()
+        or port in (80, 8080, 8096)
+    ):
         new_sb = {
             "total_risk": 95.0,
             "weakest_link_detected": True,
-            "weakest_link_summary": f"Zayıf Halka: Şifresiz Düz Metin İletim ({act_srv or 'HTTP'}). Ağ trafiği tamamen açık akmaktadır.",
-            "formula": "Şifresiz İletim (55) + Kimlik Doğrulama Yok (+30) + MitM Korumasızlığı (+10) = 95 Risk Skoru",
+            "weakest_link_summary": f"Weakest Link: Unencrypted Plaintext Transmission ({act_srv or 'HTTP'}). Network traffic flows completely exposed.",
+            "formula": "Cleartext Transport (55) + No Authentication (+30) + MitM Exposure (+10) = 95 Risk Score",
             "components": [
                 {
                     "id": "cleartext_transport",
-                    "title": "Taşıma Katmanı (Açık Düz Metin)",
-                    "category": "Cleartext / Dinleme",
-                    "value": "Şifresiz HTTP/1.1 (0-bit)",
+                    "title": "Transport Layer (Cleartext)",
+                    "category": "Cleartext / Eavesdropping",
+                    "value": "Unencrypted HTTP/1.1 (0-bit)",
                     "risk_points": 55.0,
                     "status": "DANGER",
-                    "status_label": "Kritik Şifresiz İletim",
-                    "explanation": "Ağ trafiğinde hiçbir kriptografik koruma yoktur. Veriler düz metin olarak dinlenebilir."
+                    "status_label": "Critical Cleartext Transmission",
+                    "explanation": "There is no cryptographic protection on network traffic. Data can be eavesdropped in plaintext."
                 },
                 {
                     "id": "no_identity",
-                    "title": "Kimlik Doğrulama / Sertifika",
-                    "category": "PKI / Sahtecilik",
-                    "value": "Sertifika Yok",
+                    "title": "Authentication / Certificate",
+                    "category": "PKI / Spoofing",
+                    "value": "No Certificate",
                     "risk_points": 30.0,
                     "status": "DANGER",
-                    "status_label": "Sertifikasız Servis",
-                    "explanation": "Sunucu kimliği doğrulanamaz; DNS zehirleme veya ARP sahteciliği ile araya girilebilir."
+                    "status_label": "Uncertified Service",
+                    "explanation": "Server identity cannot be verified; vulnerable to interception via DNS poisoning or ARP spoofing."
                 },
                 {
                     "id": "mitm_vulnerability",
-                    "title": "Bütünlük & MitM Savunmasızlığı",
-                    "category": "Aktif Müdahale",
-                    "value": "Bütünlük Koruması Yok",
+                    "title": "Integrity & MitM Exposure",
+                    "category": "Active Tampering",
+                    "value": "No Integrity Protection",
                     "risk_points": 10.0,
                     "status": "DANGER",
-                    "status_label": "Aktif Müdahaleye Açık",
-                    "explanation": "İçerik aradaki adam saldırılarıyla değiştirilebilir ve enjeksiyon yapılabilir."
+                    "status_label": "Exposed to Active Tampering",
+                    "explanation": "Content can be altered and injected via Man-in-the-Middle attacks."
                 }
             ]
         }
 
-    # 4. SSH Servisi
+    # 4. SSH Service
     elif "SSH" in act_srv or "SSH" in tls_ver or port == 22:
         new_sb = {
             "total_risk": 75.0,
             "weakest_link_detected": True,
-            "weakest_link_summary": "Zayıf Halka: SSH-2.0 klasik anahtar değişimi (Diffie-Hellman / ECDH) Shor algoritmasıyla kuantum bilgisayarlar karşısında savunmasızdır.",
-            "formula": "SSH KEX (35) + HostKey (+38) + Simetrik (+2) = 75 Risk Skoru",
+            "weakest_link_summary": "Weakest Link: SSH-2.0 classical key exchange (Diffie-Hellman / ECDH) is vulnerable to quantum computers via Shor's algorithm.",
+            "formula": "SSH KEX (35) + HostKey (+38) + Symmetric (+2) = 75 Risk Score",
             "components": [
                 {
                     "id": "ssh_kex",
-                    "title": "SSH Anahtar Değişimi (KEX)",
-                    "category": "HNDL (Oturum Deşifre)",
-                    "value": "Diffie-Hellman / ECDH (Klasik)",
+                    "title": "SSH Key Exchange (KEX)",
+                    "category": "HNDL (Session Decryption)",
+                    "value": "Diffie-Hellman / ECDH (Classical)",
                     "risk_points": 35.0,
                     "status": "DANGER",
-                    "status_label": "Shor ile Kırılgan (HNDL)",
-                    "explanation": "SSH el sıkışması klasik Diffie-Hellman veya ECDH kullanmaktadır. Kaydedilen SSH oturumları kuantum bilgisayarla çözülebilir."
+                    "status_label": "Vulnerable to Shor (HNDL)",
+                    "explanation": "The SSH handshake uses classical Diffie-Hellman or ECDH. Recorded SSH sessions can be decrypted by a quantum computer."
                 },
                 {
                     "id": "ssh_hostkey",
-                    "title": "SSH Sunucu Kimlik Doğrulama (HostKey)",
-                    "category": "Shor (Sunucu Taklidi)",
-                    "value": "Klasik HostKey (RSA/ECDSA)",
+                    "title": "SSH Server Authentication (HostKey)",
+                    "category": "Shor (Server Impersonation)",
+                    "value": "Classical HostKey (RSA/ECDSA)",
                     "risk_points": 38.0,
                     "status": "DANGER",
-                    "status_label": "Kuantum Kırılgan HostKey",
-                    "explanation": "SSH host anahtarı klasik RSA veya ECDSA kullanmakta olup Shor algoritması ile sahtesi üretilebilir."
+                    "status_label": "Quantum-Vulnerable HostKey",
+                    "explanation": "The SSH host key uses classical RSA or ECDSA and can be forged using Shor's algorithm."
                 },
                 {
                     "id": "ssh_sym",
-                    "title": "Simetrik Tünel Şifreleme",
-                    "category": "Grover (Veri Gizliliği)",
+                    "title": "Symmetric Tunnel Encryption",
+                    "category": "Grover (Data Confidentiality)",
                     "value": "ChaCha20-Poly1305 / AES-256-CTR",
                     "risk_points": 2.0,
                     "status": "SECURE",
-                    "status_label": "Grover Dirençli (256-bit)",
-                    "explanation": "256-bit simetrik tünel şifrelemesi kuantum Grover saldırılarına karşı yeterli güvenlik uzayı sunar."
+                    "status_label": "Grover-Resistant (256-bit)",
+                    "explanation": "256-bit symmetric tunnel encryption provides an adequate security margin against quantum Grover attacks."
                 }
             ]
         }
 
-    # 5. Bilinmeyen İkili Akış / Analist Kuyruğu
-    elif asset.get("classification") == "UNCERTAIN_REVIEW" or asset.get("analyst_queue") or "Bilinmeyen" in act_srv:
+    # 5. Unknown Binary Stream / Analyst Queue
+    elif (
+        asset.get("classification") == "UNCERTAIN_REVIEW"
+        or asset.get("analyst_queue")
+        or "Unknown" in act_srv
+        or "Bilinmeyen" in act_srv
+    ):
         new_sb = {
             "total_risk": 50.0,
             "weakest_link_detected": True,
-            "weakest_link_summary": f"Zayıf Halka: Port {port} üzerinde tanınmayan ikili akış. Kriptografik yapı doğrulanamadı (Analist Kuyruğuna Sevk Edildi).",
-            "formula": "Tanınmayan Protokol (25) + Şifreleme Belirsizliği (+25) = 50 Risk Skoru",
+            "weakest_link_summary": f"Weakest Link: Unrecognized binary stream on port {port}. Cryptographic posture could not be verified (Assigned to Analyst Queue).",
+            "formula": "Unrecognized Protocol (25) + Encryption Uncertainty (+25) = 50 Risk Score",
             "components": [
                 {
                     "id": "unknown_dpi",
-                    "title": "Protokol Tanıma (DPI Analizi)",
-                    "category": "Bilinmeyen İkili Akış",
-                    "value": f"Tanınmayan Akış (Port {port})",
+                    "title": "Protocol Identification (DPI Analysis)",
+                    "category": "Unknown Binary Stream",
+                    "value": f"Unrecognized Stream (Port {port})",
                     "risk_points": 25.0,
                     "status": "WARNING",
-                    "status_label": "DPI İmzası Eşleşmedi",
-                    "explanation": "Gelen bayt akışı bilinen kurumsal protokolle eşleşmemiştir; tescilli IoT veya özel uygulama protokolü olabilir."
+                    "status_label": "No DPI Signature Match",
+                    "explanation": "The incoming byte stream does not match known enterprise protocols; it may be a proprietary IoT or custom application protocol."
                 },
                 {
                     "id": "crypto_uncertainty",
-                    "title": "Kriptografik Durum & Tünel Riski",
-                    "category": "Belirsiz Şifreleme",
-                    "value": "Doğrulanamayan Kripto",
+                    "title": "Cryptographic Posture & Tunnel Risk",
+                    "category": "Uncertain Encryption",
+                    "value": "Unverified Cryptography",
                     "risk_points": 25.0,
                     "status": "WARNING",
-                    "status_label": "Analist İncelemesi Gerektirir",
-                    "explanation": "Şifrelemenin varlığı ve algoritma türü doğrulanamadığı için analist incelemesi gereklidir."
+                    "status_label": "Analyst Review Required",
+                    "explanation": "Analyst review is required because the presence of encryption and algorithm type could not be confirmed."
                 }
             ]
         }
 
-    # 6. Standart TLS El Sıkışması
+    # 6. Standard TLS Handshake
     elif "TLS" in tls_ver.upper() or "TLS" in str(asset.get("cipher_name", "")).upper() or "AES" in str(asset.get("cipher_name", "")).upper() or "CHACHA" in str(asset.get("cipher_name", "")).upper() or port in (443, 8443):
         c_upper = str(asset.get("cipher_name", "")).upper()
         pub_upper = (str(asset.get("pub_key_type", "")) + " " + str(asset.get("pub_key_desc", ""))).upper()
@@ -994,59 +1051,59 @@ def ensure_asset_score_breakdown(asset):
         fb_ver = str(asset.get("fallback_version", ""))
 
         has_pqc_kex = any(p in kex_str for p in ["MLKEM", "KYBER", "X25519MLKEM", "FIPS 203"])
-        kex_risk = 0.0 if has_pqc_kex else (40.0 if "STATIK" in kex_str or "RSA" in kex_str else 30.0)
+        kex_risk = 0.0 if has_pqc_kex else (40.0 if "STATIC" in kex_str or "STATIK" in kex_str or "RSA" in kex_str else 30.0)
 
         has_pqc_cert = any(p in pub_upper for p in ["ML-DSA", "DILITHIUM", "FALCON", "SLH-DSA", "FIPS 204"])
         if has_pqc_cert:
             cert_risk = 0.0
-            cert_lbl = "Kuantum Güvenli İmza (FIPS 204)"
-            cert_exp = "PQC dijital imza sayesinde sahte sertifika üretilemez."
+            cert_lbl = "Quantum-Safe Signature (FIPS 204)"
+            cert_exp = "PQC digital signatures prevent certificate forgery."
         elif "EC" in pub_upper or "ELLIPTIC" in pub_upper or "ECDSA" in pub_upper or "ED25519" in pub_upper:
             cert_risk = 35.0
-            cert_lbl = "Düşük Shor Maliyeti (ECC ~2.3k Kubit)"
-            cert_exp = "ECC Shor algoritmasının ECDLP çözümüyle ~2.330 kubit ile çözülebilir."
+            cert_lbl = "Low Shor Cost (ECC ~2.3k Qubits)"
+            cert_exp = "ECC can be broken with ~2,330 logical qubits via Shor's algorithm solving ECDLP."
         elif "RSA" in pub_upper:
             m_sz = re.search(r'\d+', pub_upper)
             sz = int(m_sz.group(0)) if m_sz else 2048
             if sz < 2048:
                 cert_risk = 45.0
-                cert_lbl = "Klasik Güvensiz (RSA < 2048)"
-                cert_exp = f"RSA-{sz} klasik bilgisayarlarla dahi kırılabilir."
+                cert_lbl = "Classically Insecure (RSA < 2048)"
+                cert_exp = f"RSA-{sz} can be broken even by classical computers."
             elif sz >= 3072:
                 cert_risk = 20.0
-                cert_lbl = "Yüksek Shor Maliyeti (RSA 3072/4096)"
-                cert_exp = f"RSA-{sz} kırmak için ~6.144 - 8.192+ mantıksal kubit gerektirir."
+                cert_lbl = "High Shor Cost (RSA 3072/4096)"
+                cert_exp = f"Breaking RSA-{sz} requires ~6,144 to 8,192+ logical qubits."
             else:
                 cert_risk = 30.0
-                cert_lbl = "Shor Kırılgan (RSA-2048 ~4k Kubit)"
-                cert_exp = "RSA-2048 Shor algoritmasıyla yaklaşık 4.096 kubit ile çözülebilir."
+                cert_lbl = "Shor-Vulnerable (RSA-2048 ~4k Qubits)"
+                cert_exp = "RSA-2048 can be factored with approximately 4,096 logical qubits using Shor's algorithm."
         else:
             cert_risk = 30.0
-            cert_lbl = "Shor Karşısında Kırılgan"
-            cert_exp = "Klasik açık anahtarlar kuantum Shor algoritması ile çözülebilir."
+            cert_lbl = "Vulnerable to Shor"
+            cert_exp = "Classical public keys can be broken by quantum computers running Shor's algorithm."
 
         is_null = "NULL" in c_upper or "NONE" in c_upper or "PLAIN" in c_upper or sec_bits == 0
         if is_null:
             sym_risk = 50.0
-            sym_lbl = "Şifreleme Yok (Düz Metin 0-bit)"
-            sym_exp = "Trafik şifresiz düz metin olarak iletilmektedir."
+            sym_lbl = "No Encryption (Plaintext 0-bit)"
+            sym_exp = "Traffic is transmitted in unencrypted plaintext."
         elif any(b in c_upper for b in ["RC4", "3DES", "DES", "MD5", "SHA1"]):
             sym_risk = 40.0
-            sym_lbl = "Klasik Kırılmış (RC4/3DES)"
-            sym_exp = "Klasik bilgisayarlarla kırılmış zafiyetler içermektedir."
+            sym_lbl = "Classically Broken (RC4/3DES)"
+            sym_exp = "Contains vulnerabilities already broken by classical computers."
         elif sec_bits >= 256:
             sym_risk = 2.0
-            sym_lbl = "Grover Dirençli (128-bit Efektif)"
-            sym_exp = "AES-256 / ChaCha20 Grover sonrası 128-bit direnç sunar."
+            sym_lbl = "Grover-Resistant (128-bit Effective)"
+            sym_exp = "AES-256 / ChaCha20 retains 128-bit effective security against Grover's algorithm."
         else:
             sym_risk = 15.0
-            sym_lbl = "Kuantum Zayıf (64-bit Efektif)"
-            sym_exp = "AES-128 Grover algoritması ile 64-bit seviyesine inerek kuantum çağında zayıflar."
+            sym_lbl = "Quantum-Weak (64-bit Effective)"
+            sym_exp = "AES-128 drops to 64-bit effective security under Grover's algorithm, weakening in the quantum era."
 
         fallback_risk = 0.0
-        fb_desc = "Yalnızca TLS 1.3 Zorunlu"
-        fb_lbl = "Geri Çekilme Korumalı"
-        fb_exp = "Eski protokoller kapatılmış olup TLS downgrade saldırıları engellenmiştir."
+        fb_desc = "TLS 1.3 Enforced Only"
+        fb_lbl = "Fallback Protected"
+        fb_exp = "Legacy protocols are disabled, preventing TLS downgrade attacks."
         if fb_det:
             if "1.0" in fb_ver or "SSL" in fb_ver:
                 base_fb = 45.0
@@ -1063,45 +1120,45 @@ def ensure_asset_score_breakdown(asset):
 
             if fb_scsv:
                 fallback_risk = base_fb - scsv_discount
-                scsv_text = f"RFC 7507 SCSV Korumalı (-{int(scsv_discount)} İndirim)"
-                fb_desc = f"{p_title} İzin Veriliyor ({asset.get('fallback_cipher') or 'Destekli'}) [{scsv_text}]"
-                fb_lbl = f"Fallback Destekli ({p_title}) [SCSV Aktif]"
-                fb_exp = f"Sunucu eski istemciler için {p_title} kabul etmektedir; ancak RFC 7507 SCSV koruması aktif olduğundan aktif downgrade engellenir (-{int(scsv_discount)} risk indirimi)."
+                scsv_text = f"RFC 7507 SCSV Protected (-{int(scsv_discount)} Discount)"
+                fb_desc = f"{p_title} Allowed ({asset.get('fallback_cipher') or 'Supported'}) [{scsv_text}]"
+                fb_lbl = f"Fallback Supported ({p_title}) [SCSV Active]"
+                fb_exp = f"Server accepts {p_title} for legacy clients; however, RFC 7507 SCSV protection is active and blocks active downgrade (-{int(scsv_discount)} risk reduction)."
             else:
                 scsv_pen = 10.0
                 fallback_risk = base_fb + scsv_pen
-                fb_desc = f"{p_title} İzin Veriliyor ({asset.get('fallback_cipher') or 'Destekli'}) [SCSV YOK (+10 Ceza)]"
-                fb_lbl = f"Zayıf Halka ({p_title}) + SCSV Eksik"
-                fb_exp = f"Sunucu {p_title} kabul ettiği için saldırgan bağlantıyı düşürebilir. TLS_FALLBACK_SCSV tespit edilmedi (+10 ceza)."
+                fb_desc = f"{p_title} Allowed ({asset.get('fallback_cipher') or 'Supported'}) [NO SCSV (+10 Penalty)]"
+                fb_lbl = f"Weakest Link ({p_title}) + Missing SCSV"
+                fb_exp = f"Because the server accepts {p_title}, an attacker can downgrade the connection. TLS_FALLBACK_SCSV was not detected (+10 penalty)."
 
         raw_sum = kex_risk + cert_risk + sym_risk + fallback_risk
         tot_risk = min(100.0, max(0.0, raw_sum))
         if int(round(raw_sum)) > 100:
-            form_str = f"KEX ({int(round(kex_risk))}) + Sertifika (+{int(round(cert_risk))}) + Simetrik (+{int(round(sym_risk))}) + Fallback (+{int(round(fallback_risk))}) = {int(round(raw_sum))} → 100 Risk Skoru (Tavan Sınırı)"
+            form_str = f"KEX ({int(round(kex_risk))}) + Certificate (+{int(round(cert_risk))}) + Symmetric (+{int(round(sym_risk))}) + Fallback (+{int(round(fallback_risk))}) = {int(round(raw_sum))} -> 100 Risk Score (Cap Limit)"
         else:
-            form_str = f"KEX ({int(round(kex_risk))}) + Sertifika (+{int(round(cert_risk))}) + Simetrik (+{int(round(sym_risk))}) + Fallback (+{int(round(fallback_risk))}) = {int(round(tot_risk))} Risk Skoru"
+            form_str = f"KEX ({int(round(kex_risk))}) + Certificate (+{int(round(cert_risk))}) + Symmetric (+{int(round(sym_risk))}) + Fallback (+{int(round(fallback_risk))}) = {int(round(tot_risk))} Risk Score"
 
         new_sb = {
             "total_risk": round(tot_risk, 1),
             "weakest_link_detected": bool(fb_det or not has_pqc_cert or not has_pqc_kex or is_null),
-            "weakest_link_summary": asset.get("hndl_verdict") or "TLS Kriptografik Yapılandırması",
+            "weakest_link_summary": asset.get("hndl_verdict") or "TLS Cryptographic Configuration",
             "formula": form_str,
             "components": [
                 {
                     "id": "kex",
-                    "title": "Anahtar Takası (KEX / KEM)",
-                    "category": "HNDL (Oturum Gizliliği)",
-                    "value": asset.get("kex_status") or ("TLS 1.3 KEX" if "1.3" in tls_ver else "Klasik KEX"),
+                    "title": "Key Exchange (KEX / KEM)",
+                    "category": "HNDL (Session Confidentiality)",
+                    "value": asset.get("kex_status") or ("TLS 1.3 KEX" if "1.3" in tls_ver else "Classical KEX"),
                     "risk_points": kex_risk,
                     "status": "SECURE" if has_pqc_kex else "DANGER",
-                    "status_label": "Kuantum Dirençli (FIPS 203)" if has_pqc_kex else "Kuantum Kırılgan (Shor/HNDL)",
-                    "explanation": "ML-KEM ile TLS 1.3 oturum anahtarları kuantum bilgisayara karşı korunur." if has_pqc_kex else "Klasik ECDHE kuantum bilgisayarla çözülebilir."
+                    "status_label": "Quantum-Resistant (FIPS 203)" if has_pqc_kex else "Quantum-Vulnerable (Shor/HNDL)",
+                    "explanation": "ML-KEM protects TLS 1.3 session keys against quantum computers." if has_pqc_kex else "Classical ECDHE can be broken by a quantum computer."
                 },
                 {
                     "id": "cert",
-                    "title": "Sertifika & Dijital İmza (PKI)",
-                    "category": "Shor (Kimlik Doğrulama / MitM)",
-                    "value": asset.get("pub_key_desc") or "Klasik Sertifika",
+                    "title": "Certificate & Digital Signature (PKI)",
+                    "category": "Shor (Authentication / MitM)",
+                    "value": asset.get("pub_key_desc") or "Classical Certificate",
                     "risk_points": cert_risk,
                     "status": "SECURE" if has_pqc_cert else ("DANGER" if cert_risk >= 35 else "WARNING"),
                     "status_label": cert_lbl,
@@ -1109,9 +1166,9 @@ def ensure_asset_score_breakdown(asset):
                 },
                 {
                     "id": "symmetric",
-                    "title": "Simetrik Şifreleme (Bulk Cipher)",
-                    "category": "Grover (Veri Gizliliği)",
-                    "value": f"{asset.get('cipher_name') or 'Bilinmiyor'} ({sec_bits} bit)",
+                    "title": "Symmetric Encryption (Bulk Cipher)",
+                    "category": "Grover (Data Confidentiality)",
+                    "value": f"{asset.get('cipher_name') or 'Unknown'} ({sec_bits} bit)",
                     "risk_points": sym_risk,
                     "status": "SECURE" if sym_risk <= 2 else ("DANGER" if sym_risk >= 40 else "WARNING"),
                     "status_label": sym_lbl,
@@ -1119,8 +1176,8 @@ def ensure_asset_score_breakdown(asset):
                 },
                 {
                     "id": "fallback",
-                    "title": "Protokol & Geri Çekilme (Fallback)",
-                    "category": "Downgrade (Zayıf Halka)",
+                    "title": "Protocol & Fallback",
+                    "category": "Downgrade (Weakest Link)",
                     "value": fb_desc,
                     "risk_points": fallback_risk,
                     "status": "DANGER" if fb_det else "SECURE",
@@ -1130,35 +1187,35 @@ def ensure_asset_score_breakdown(asset):
             ]
         }
 
-    # 7. Diğer Kurumsal Protokoller (SMB, SQL, Redis vb.)
+    # 7. Other Enterprise Protocols (SMB, SQL, Redis, etc.)
     else:
         p1 = float(int(round(risk * 0.6)))
         p2 = float(int(round(risk)) - int(p1))
         new_sb = {
             "total_risk": risk,
             "weakest_link_detected": True,
-            "weakest_link_summary": f"Zayıf Halka: {act_srv or 'Protokol'} akışında bağımsız TLS 1.3 / PQC şifreleme katmanı bulunmamaktadır.",
-            "formula": f"Taşıma Şifreleme Eksikliği ({int(p1)}) + Kimlik Katmanı Kırılganlığı (+{int(p2)}) = {int(round(risk))} Risk Skoru",
+            "weakest_link_summary": f"Weakest Link: No independent TLS 1.3 / PQC encryption layer is present on the {act_srv or 'protocol'} stream.",
+            "formula": f"Missing Transport Encryption ({int(p1)}) + Identity Layer Vulnerability (+{int(p2)}) = {int(round(risk))} Risk Score",
             "components": [
                 {
                     "id": "native_transport",
-                    "title": "Taşıma Katmanı Güvenliği",
-                    "category": "Yerel Protokol",
-                    "value": f"{act_srv or 'Yerel'} Akışı",
+                    "title": "Transport Layer Security",
+                    "category": "Native Protocol",
+                    "value": f"{act_srv or 'Native'} Stream",
                     "risk_points": p1,
                     "status": "DANGER",
-                    "status_label": "TLS Katmanı Yok",
-                    "explanation": "Servis bağımsız TLS 1.3 taşıma şifrelemesi içermemektedir."
+                    "status_label": "No TLS Layer",
+                    "explanation": "Service does not include an independent TLS 1.3 transport encryption layer."
                 },
                 {
                     "id": "native_auth",
-                    "title": "Kimlik Doğrulama & Bütünlük",
-                    "category": "Oturum Güvenliği",
-                    "value": "Yerel Güvenlik Modeli",
+                    "title": "Authentication & Integrity",
+                    "category": "Session Security",
+                    "value": "Native Security Model",
                     "risk_points": p2,
                     "status": "WARNING",
-                    "status_label": "Kuantum Dirençsiz",
-                    "explanation": "Oturum ve kimlik doğrulama mekanizması post-kuantum kriptografik güvenceye sahip değildir."
+                    "status_label": "Not Quantum-Resistant",
+                    "explanation": "Session and authentication mechanisms lack post-quantum cryptographic assurance."
                 }
             ]
         }
@@ -1167,7 +1224,7 @@ def ensure_asset_score_breakdown(asset):
     asset["score"] = new_sb["total_risk"]
     asset["pqc_score"] = new_sb["total_risk"]
 
-    # Sınıflandırma Düzeltme (Misclassification Correction):
+    # Misclassification Correction:
     if asset.get("classification") == "IMMEDIATE_LEGACY" and not is_ops:
         c_name = str(asset.get("cipher_name") or "")
         c_bits = int(asset.get("secret_bits") or 128)
@@ -1179,13 +1236,13 @@ def ensure_asset_score_breakdown(asset):
             if pqc_k:
                 asset["classification"] = "TRANSITIONAL_HYBRID"
                 asset["severity"] = "HIGH" if (asset.get("fallback_detected") and not asset.get("fallback_scsv", True)) else "MEDIUM"
-                asset["classification_label"] = "GEÇİŞ: Hibrit KEX (SCSV Downgrade Korumalı)" if asset.get("fallback_scsv", True) else "GEÇİŞ: Hibrit KEX (Korunmasız Fallback)"
-                asset["severity_label"] = "ORTA / DİKKAT (Kısmi Hibrit PQC)" if asset.get("fallback_scsv", True) else "YÜKSEK / DİKKAT (SCSV Eksik)"
+                asset["classification_label"] = "TRANSITIONAL: Hybrid KEX (SCSV Downgrade Protected)" if asset.get("fallback_scsv", True) else "TRANSITIONAL: Hybrid KEX (Unprotected Fallback)"
+                asset["severity_label"] = "MEDIUM / CAUTION (Partial Hybrid PQC)" if asset.get("fallback_scsv", True) else "HIGH / CAUTION (Missing SCSV)"
             else:
                 asset["classification"] = "CRITICAL_HNDL"
                 asset["severity"] = "CRITICAL"
-                asset["classification_label"] = "KRİTİK: Kuantum Kırılgan (HNDL Tehdidi)"
-                asset["severity_label"] = "KRİTİK (Kuantum Kırılgan)"
+                asset["classification_label"] = "CRITICAL: Quantum-Vulnerable (HNDL Threat)"
+                asset["severity_label"] = "CRITICAL (Quantum-Vulnerable)"
 
     verify_and_sanitize_narratives(asset)
     return asset
@@ -1195,7 +1252,7 @@ def save_scanned_assets(assets_list):
         with open(ASSETS_FILE, "w", encoding="utf-8") as f:
             json.dump(assets_list, f, indent=2, ensure_ascii=False)
     except Exception as e:
-        sys.stderr.write(f"Varlıklar dosyası yazılamadı: {e}\n")
+        sys.stderr.write(f"Failed to write scanned assets file: {e}\n")
 
 def load_scanned_assets():
     if os.path.exists(ASSETS_FILE):
@@ -1209,7 +1266,7 @@ def load_scanned_assets():
                     audit_fallback_provenance_and_patterns(a, data)
                 return data
         except Exception as e:
-            sys.stderr.write(f"Varlıklar dosyası okunamadı: {e}\n")
+            sys.stderr.write(f"Failed to read scanned assets file: {e}\n")
     return []
 
 def save_scheduled_tasks(tasks_list):
@@ -1217,7 +1274,7 @@ def save_scheduled_tasks(tasks_list):
         with open(TASKS_FILE, "w", encoding="utf-8") as f:
             json.dump(tasks_list, f, indent=2, ensure_ascii=False)
     except Exception as e:
-        sys.stderr.write(f"Görevler dosyası yazılamadı: {e}\n")
+        sys.stderr.write(f"Failed to write scheduled tasks file: {e}\n")
 
 def load_scheduled_tasks():
     if os.path.exists(TASKS_FILE):
@@ -1227,7 +1284,7 @@ def load_scheduled_tasks():
             if isinstance(data, list):
                 return data
         except Exception as e:
-            sys.stderr.write(f"Görevler dosyası okunamadı: {e}\n")
+            sys.stderr.write(f"Failed to read scheduled tasks file: {e}\n")
     return []
 
 USERS = load_users()
@@ -1256,33 +1313,33 @@ def get_session_from_headers(headers):
     return None, None
 
 # ---------------------------------------------------------------------------
-# 3.4. AĞ TOPOLOJİSİ & PASİF PAKET DİNLEME (SNIFFER) MİMARİSİ
+# 3.4. NETWORK TOPOLOGY & PASSIVE PACKET SNIFFER ARCHITECTURE
 # ---------------------------------------------------------------------------
 DEFAULT_TOPOLOGY = [
     {
         "id": "TOPO-001",
-        "name": "Kurumsal İç Ağ (Örnek RFC 5737)",
+        "name": "Corporate Internal Network (Sample RFC 5737)",
         "cidr": "192.0.2.0/24",
-        "criticality": "Kurumsal İç Ağ (LAN)",
-        "description": "Örnek iç ağ kullanıcı ve yönetim iş istasyonları segmenti (RFC 5737 dokümantasyon aralığı)",
+        "criticality": "Corporate Internal Network (LAN)",
+        "description": "Sample internal user and management workstation segment (RFC 5737 documentation range)",
         "color": "#00e5ff",
         "created_at": "2026-01-01 00:00:00 UTC"
     },
     {
         "id": "TOPO-002",
-        "name": "OT Ağı (Operasyonel Teknoloji & SCADA)",
+        "name": "OT Network (Operational Technology & SCADA)",
         "cidr": "198.51.100.0/24",
-        "criticality": "Kritik Altyapı / OT",
-        "description": "Örnek endüstriyel kontrol sistemleri, PLC ve SCADA operasyonel telemetri segmenti",
+        "criticality": "Critical Infrastructure / OT",
+        "description": "Sample industrial control systems, PLC, and SCADA operational telemetry segment",
         "color": "#ff9f0a",
         "created_at": "2026-01-01 00:00:00 UTC"
     },
     {
         "id": "TOPO-003",
-        "name": "DMZ & Dışa Açık Ağ Geçidi",
+        "name": "DMZ & External-Facing Gateway",
         "cidr": "203.0.113.0/24",
-        "criticality": "Dışa Açık DMZ",
-        "description": "Örnek ters vekil (Reverse Proxy), API gateway ve dış erişim yük dengeleyiciler",
+        "criticality": "External-Facing DMZ",
+        "description": "Sample reverse proxy, API gateway, and external-access load balancers",
         "color": "#bf5af2",
         "created_at": "2026-01-01 00:00:00 UTC"
     }
@@ -1294,7 +1351,7 @@ def load_network_topology():
             with open(TOPOLOGY_FILE, "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception as e:
-            sys.stderr.write(f"Ağ topolojisi dosyası okunamadı: {e}\n")
+            sys.stderr.write(f"Failed to read network topology file: {e}\n")
     return list(DEFAULT_TOPOLOGY)
 
 def save_network_topology(topo_list):
@@ -1302,12 +1359,12 @@ def save_network_topology(topo_list):
         with open(TOPOLOGY_FILE, "w", encoding="utf-8") as f:
             json.dump(topo_list, f, indent=2, ensure_ascii=False)
     except Exception as e:
-        sys.stderr.write(f"Ağ topolojisi dosyası yazılamadı: {e}\n")
+        sys.stderr.write(f"Failed to write network topology file: {e}\n")
 
 NETWORK_TOPOLOGY = load_network_topology()
 
 def match_ip_to_topology(ip_str: str):
-    """Verilen IP adresini kurumsal ağ topolojisindeki CIDR bloklarıyla eşleştirir."""
+    """Matches a given IP address against CIDR blocks in the enterprise network topology."""
     if not ip_str:
         return None
     cleaned = ip_str.strip()
@@ -1335,30 +1392,30 @@ def calculate_cidr_hosts(cidr_str: str) -> int:
 
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
-# 3.5. LLM ENTEGRASYONU & RAPORLAMA MİMARİSİ
-# (Extensible Provider Architecture, Onaylı Terminoloji & Deterministik Korkuluklar)
+# 3.5. LLM INTEGRATION & REPORTING ARCHITECTURE
+# (Extensible Provider Architecture, Approved Terminology & Deterministic Guardrails)
 # ---------------------------------------------------------------------------
 LLM_BRIEFING_CACHE = {}  # sha256_hash -> briefing_dict
 
-DEFAULT_ANALYST_PROMPT = """Sen Panoptext.Q Siber Güvenlik ve Kriptografik Risk Analistisin.
-Aşağıdaki ağ bulgusu güvenlik ve kriptografik analiz motoru tarafından "BELİRSİZ: Analist İncelemesi Gerektirir" olarak işaretlenmiştir.
+DEFAULT_ANALYST_PROMPT = """You are the Panoptext.Q Cybersecurity and Cryptographic Risk Analyst.
+The following network finding has been flagged by the security and cryptographic analysis engine as "UNCERTAIN: Analyst Review Required".
 
-Bulgu Detayları:
-- Hedef: {target}
-- Çözümlenen IP: {resolved_ip} (Ağ Segmenti: {network_segment})
-- Port / Taşıma Protokolü: {port} ({tls_version})
-- Tahmin Edilen Servis: {predicted_service}
-- Tespit Edilen Gerçek Servis: {actual_service}
-- DPI İmzası: {dpi_signature}
-- Kriptografik Durum: {cipher_name}, {kex_status}
-- Gözlem & Risk Özeti: {hndl_verdict}
+Finding Details:
+- Target: {target}
+- Resolved IP: {resolved_ip} (Network Segment: {network_segment})
+- Port / Transport Protocol: {port} ({tls_version})
+- Predicted Service: {predicted_service}
+- Detected Actual Service: {actual_service}
+- DPI Signature: {dpi_signature}
+- Cryptographic Posture: {cipher_name}, {kex_status}
+- Observation & Risk Summary: {hndl_verdict}
 
-KESİN KURALLAR:
-1. Bu şüpheli/belirsiz bulgu hakkında kurumsal siber güvenlik, port uyuşmazlığı, tescilli/şifresiz tünel, gölge BT veya segmentasyon anomalisi açısından 2-3 cümlelik net ve teknik bir analist değerlendirmesi ('commentary') yaz.
-2. Ağ analistinin atması gereken somut eylem/inceleme adımını ('recommendation') sun.
-3. KESİNLİKLE DETERMINISTIK ZAFİYET SEVERITY SKORUNU DEĞİŞTİRME.
+STRICT RULES:
+1. Write a clear, technical 2-3 sentence analyst assessment ('commentary') regarding this suspicious/uncertain finding in terms of enterprise cybersecurity, port mismatch, proprietary/unencrypted tunneling, shadow IT, or segmentation anomalies.
+2. Provide a concrete action/investigation step ('recommendation') for the network analyst to take.
+3. STRICTLY DO NOT ALTER THE DETERMINISTIC VULNERABILITY SEVERITY SCORE.
 
-Yalnızca aşağıdaki JSON formatında yanıt üret:
+Respond ONLY in the following JSON format:
 {
   "commentary": "...",
   "recommendation": "..."
@@ -1387,7 +1444,7 @@ def load_llm_config():
                     cfg["analyst_prompt"] = DEFAULT_ANALYST_PROMPT
                 return cfg
         except Exception as e:
-            sys.stderr.write(f"LLM yapılandırma dosyası okunamadı: {e}\n")
+            sys.stderr.write(f"Failed to read LLM configuration file: {e}\n")
     return dict(DEFAULT_LLM_CONFIG)
 
 def save_llm_config(cfg):
@@ -1395,13 +1452,13 @@ def save_llm_config(cfg):
         with open(LLM_CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=2, ensure_ascii=False)
     except Exception as e:
-        sys.stderr.write(f"LLM yapılandırma dosyası yazılamadı: {e}\n")
+        sys.stderr.write(f"Failed to write LLM configuration file: {e}\n")
 
 LLM_CONFIG = load_llm_config()
 
 # ---------------------------------------------------------------------------
-# AI Bant Genişliği, Hız Sınırlaması ve Eşzamanlılık Denetleyicisi (Rate Limiting)
-# Anlık %100 CPU ve API Kota Tükenmesini Önler (Burst & Quota Protection)
+# AI Bandwidth, Rate Limiting, and Concurrency Controller
+# Prevents 100% CPU spikes and API quota exhaustion (Burst & Quota Protection)
 # ---------------------------------------------------------------------------
 class LLMRateLimiter:
     def __init__(self, max_rpm=10, max_concurrency=2, min_interval=1.5):
@@ -1430,26 +1487,26 @@ class LLMRateLimiter:
 
     def acquire(self, timeout=20.0):
         start_wait = time.time()
-        # 1. Eşzamanlılık kısıtı (Concurrency Semaphore)
+        # 1. Concurrency constraint (Semaphore)
         acquired = self.semaphore.acquire(timeout=timeout)
         if not acquired:
-            return False, "Eşzamanlı AI istek kotası meşgul (Zaman aşımı)"
+            return False, "Concurrent AI request quota busy (Timed out)"
 
         try:
             while True:
                 with self.lock:
                     now = time.time()
-                    # 60 saniyeden eski istekleri sliding window'dan çıkar
+                    # Evict requests older than 60 seconds from the sliding window
                     while self.request_timestamps and (now - self.request_timestamps[0] > 60.0):
                         self.request_timestamps.popleft()
 
                     sleep_needed = 0.0
-                    # RPM (Dakikalık istek) kontrolü
+                    # RPM (Requests Per Minute) check
                     if len(self.request_timestamps) >= self.max_rpm:
                         oldest = self.request_timestamps[0]
                         sleep_needed = max(sleep_needed, 60.0 - (now - oldest) + 0.05)
 
-                    # İstekler arası zorunlu aralık (Spacing / Debounce) kontrolü
+                    # Mandatory inter-request interval (Spacing / Debounce) check
                     elapsed = now - self.last_request_time
                     if elapsed < self.min_interval:
                         sleep_needed = max(sleep_needed, self.min_interval - elapsed)
@@ -1459,7 +1516,7 @@ class LLMRateLimiter:
 
                 if (time.time() - start_wait) + sleep_needed > timeout:
                     self.semaphore.release()
-                    return False, f"Dakikalık AI istek kotası ({self.max_rpm} RPM) sınırına ulaşıldı. Bekleme süresi aşıldı."
+                    return False, f"Per-minute AI request quota ({self.max_rpm} RPM) reached. Wait timeout exceeded."
 
                 self.throttled_count += 1
                 time.sleep(sleep_needed)
@@ -1518,19 +1575,19 @@ LLM_RATE_LIMITER = LLMRateLimiter(
 def llm_rate_limit_scope(timeout=20.0):
     success, msg = LLM_RATE_LIMITER.acquire(timeout=timeout)
     if not success:
-        raise RuntimeError(f"AI Bant Genişliği / Kota Koruması: {msg}")
+        raise RuntimeError(f"AI Bandwidth / Quota Protection: {msg}")
     try:
         yield
     finally:
         LLM_RATE_LIMITER.release()
 
 # ---------------------------------------------------------------------------
-# SYSLOG ENTEGRASYON MOTORU (RFC 3164 & RFC 5424)
+# SYSLOG INTEGRATION ENGINE (RFC 3164 & RFC 5424)
 # ---------------------------------------------------------------------------
 DEFAULT_SYSLOG_CONFIG = {
     "enabled": False,
     "servers": [],
-    # Geriye dönük uyumluluk alanları:
+    # Backwards-compatibility fields:
     "protocol": "UDP",
     "host": "127.0.0.1",
     "port": 514,
@@ -1545,13 +1602,13 @@ def load_syslog_config():
                 loaded = json.load(f)
                 cfg = dict(DEFAULT_SYSLOG_CONFIG)
                 cfg.update(loaded)
-                # servers listesini garantiye al
+                # Ensure servers is a list
                 servers = cfg.get("servers")
                 if not isinstance(servers, list):
                     cfg["servers"] = []
                 return cfg
         except Exception as e:
-            sys.stderr.write(f"Syslog yapılandırma dosyası okunamadı: {e}\n")
+            sys.stderr.write(f"Failed to read Syslog configuration file: {e}\n")
     return dict(DEFAULT_SYSLOG_CONFIG)
 
 def save_syslog_config(cfg):
@@ -1559,16 +1616,16 @@ def save_syslog_config(cfg):
         with open(SYSLOG_CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=2, ensure_ascii=False)
     except Exception as e:
-        sys.stderr.write(f"Syslog yapılandırma dosyası yazılamadı: {e}\n")
+        sys.stderr.write(f"Failed to write Syslog configuration file: {e}\n")
 
 SYSLOG_CONFIG = load_syslog_config()
 
 class SyslogForwarder:
     """
-    Asenkron ve Non-blocking Çoklu Syslog / SIEM İletim Motoru.
-    Kullanıcı işlemlerini veya taramaları asla bekletmez (Threaded / Fire-and-forget).
-    Yapılandırılmış 1 veya birden fazla SIEM/Syslog hedefine paralel ve izole iletim yapar.
-    Tüm mesajlar RFC 3164 standartlarında ve İNGİLİZCE olarak iletilir.
+    Asynchronous, non-blocking multi-target Syslog / SIEM forwarding engine.
+    Never blocks user operations or scans (threaded / fire-and-forget).
+    Forwards events in parallel and isolation to one or more configured SIEM/Syslog targets.
+    All messages follow RFC 3164 standards in English.
     """
     @staticmethod
     def send(event_type: str, message: str, severity: int = 6):
@@ -1637,7 +1694,7 @@ class SyslogForwarder:
 
     @staticmethod
     def test_send(host: str, port: int, protocol: str, facility: int = 16, app_name: str = "PanoptextQ") -> dict:
-        """Canlı test mesajı gönderir ve bağlantı sonucunu döner."""
+        """Sends a live test message and returns the connection result."""
         t0 = time.time()
         proto = protocol.upper()
         pri = (facility * 8) + 6  # INFO
@@ -1676,8 +1733,8 @@ class SyslogForwarder:
 
 def syslog_forward_finding(finding: dict):
     """
-    Yeni bulguyu Syslog sunucusuna iletir.
-    KESİN KURAL: Asla AI mesajı içermez. İngilizce ve yapılandırılmış formatta gönderilir.
+    Forwards a new finding to the Syslog server.
+    STRICT RULE: Never includes AI-generated text. Sent in structured English format.
     """
     if not SYSLOG_CONFIG.get("enabled"):
         return
@@ -1686,18 +1743,31 @@ def syslog_forward_finding(finding: dict):
     ip = finding.get("host") or finding.get("resolved_ip") or "unknown"
     port = finding.get("port", "-")
     
-    # Durum (Status) tespiti:
-    if finding.get("analyst_queue") or finding.get("classification") == "UNCERTAIN_REVIEW" or "BELİRSİZ" in str(finding.get("severity_label", "")):
+    # Status detection:
+    sev_lbl_upper = str(finding.get("severity_label", "")).upper()
+    hndl_str = str(finding.get("hndl_verdict", ""))
+    if (
+        finding.get("analyst_queue")
+        or finding.get("classification") == "UNCERTAIN_REVIEW"
+        or "UNCERTAIN" in sev_lbl_upper
+        or "BEL\u0130RS\u0130Z" in sev_lbl_upper
+        or "BELIRSIZ" in sev_lbl_upper
+    ):
         status_str = "assigned_to_analyst_queue"
         severity_level = 4  # Warning
-    elif finding.get("classification") == "COMPLIANT" or "Uyumlu" in str(finding.get("hndl_verdict", "")) or finding.get("pqc_status") == "COMPLIANT":
+    elif (
+        finding.get("classification") in ("COMPLIANT", "PQC_COMPLIANT")
+        or "Compliant" in hndl_str
+        or "Uyumlu" in hndl_str
+        or finding.get("pqc_status") == "COMPLIANT"
+    ):
         status_str = "no_finding_compliant"
         severity_level = 6  # Info
     else:
         status_str = "finding_detected"
         severity_level = 4  # Warning
 
-    # Skor: % işareti KULLANILMADAN "score:" terimiyle (risk_score, score, pqc_score desteği)
+    # Score: formatted with "score:" without a "%" sign (supports risk_score, score, pqc_score)
     raw_score = (
         finding.get("risk_score")
         if finding.get("risk_score") is not None
@@ -1730,8 +1800,8 @@ def syslog_forward_finding(finding: dict):
 
 def syslog_forward_ct_event(event: dict):
     """
-    HNDL Sinyal ve Certificate Transparency (CT) olaylarını Syslog / SIEM sunucusuna iletir.
-    KESİN KURAL: Asla AI mesajı içermez. RFC 3164/5424 standartlarında yapılandırılmış İngilizce mesaj iletir.
+    Forwards HNDL signal and Certificate Transparency (CT) events to Syslog / SIEM.
+    STRICT RULE: Never includes AI-generated text. Sends structured English messages per RFC 3164/5424.
     """
     if not SYSLOG_CONFIG.get("enabled"):
         return
@@ -1743,14 +1813,14 @@ def syslog_forward_ct_event(event: dict):
     source = event.get("source", "CT_STREAM")
     not_after = event.get("not_after", "-")
 
-    # CBOM varlık korelasyonu özeti:
+    # CBOM asset correlation summary:
     cbom = event.get("correlated_asset") or {}
     cbom_target = cbom.get("target") or "None"
     cbom_pqc = cbom.get("pqc_status") or "N/A"
     cbom_risk = cbom.get("risk_score") if cbom.get("risk_score") is not None else "N/A"
 
     if is_anomaly:
-        # Rogue / Beklenmeyen CA: HNDL Anomali Alarmı (Severity: 3 - Error/Critical)
+        # Rogue / unexpected CA: HNDL Anomaly Alert (Severity: 3 - Error/Critical)
         tag = "HNDL_ANOMALY"
         severity_level = 3
         reason = "Untrusted rogue CA outside whitelist (Potential MitM / Harvest Now Decrypt Later risk)"
@@ -1761,7 +1831,7 @@ def syslog_forward_ct_event(event: dict):
             f"cbom_asset: {cbom_target} | cbom_pqc: {cbom_pqc} | cbom_risk_score: {cbom_risk}"
         )
     else:
-        # Yetkili CA veya CDN muafiyeti: Normal CT Bildirimi (Severity: 6 - Info)
+        # Authorized CA or CDN exemption: Standard CT Notification (Severity: 6 - Info)
         tag = "CT_ALERT"
         severity_level = 6
         status_note = "cdn_exemption" if event.get("cdn_exempted") else "authorized_ca"
@@ -1779,8 +1849,8 @@ ct_monitor.set_event_callback(syslog_forward_ct_event)
 
 def syslog_forward_bgp_event(event: dict):
     """
-    BGP Anomali & Route Hijack olaylarını Syslog / SIEM sunucusuna iletir.
-    KESİN KURAL: Asla AI mesajı içermez. RFC 3164/5424 standartlarında yapılandırılmış İngilizce mesaj iletir.
+    Forwards BGP Anomaly & Route Hijack events to Syslog / SIEM.
+    STRICT RULE: Never includes AI-generated text. Sends structured English messages per RFC 3164/5424.
     """
     if not SYSLOG_CONFIG.get("enabled"):
         return
@@ -1840,13 +1910,13 @@ bgp_monitor.set_event_callback(syslog_forward_bgp_event)
 
 
 # ---------------------------------------------------------------------------
-# VECTOR PDF RAPOR MOTORU (Pure Python PDF 1.4 Standardı)
+# VECTOR PDF REPORT ENGINE (Pure Python PDF 1.4 Standard)
 # ---------------------------------------------------------------------------
 import unicodedata
 import textwrap
 
 def wrap_pdf_multiline(text: str, width: int = 96) -> list:
-    """Metni PDF satır genişliğine göre sözcük bölmeden satırlara ayırır; hiçbir karakter kısıtlaması yapmaz."""
+    """Wraps text into lines based on PDF line width without splitting words or truncating characters."""
     if not text:
         return []
     lines = []
@@ -1862,24 +1932,23 @@ def wrap_pdf_multiline(text: str, width: int = 96) -> list:
     return lines
 
 def sanitize_pdf_text(text: str) -> str:
-    """PDF stream için metni temizler; Türkçe ve tipografik karakterleri WinAnsi/Latin-1 standardına uyarlar."""
+    """Sanitizes text for PDF streams; normalizes non-Latin-1 and typographic characters to WinAnsi/Latin-1."""
     if text is None:
         return ""
-    # Kanonik bileşik form normalizasyonu (precomposed ç, ö, ü vb.)
+    # Canonical composition normalization (precomposed Latin-1 characters, etc.)
     s = unicodedata.normalize('NFC', str(text))
     
-    # 1. WinAnsi / Latin-1'de doğrudan yer almayan Türkçe karakterleri standart harflere dönüştür:
-    # Not: ç, Ç, ö, Ö, ü, Ü Latin-1 ve WinAnsi'de yerel olarak desteklenir ve korunur.
-    # ı, İ, ğ, Ğ, ş, Ş karakterleri ise Latin-1 dışı olduğu için '?' olmasını önlemek adına eşlenir.
+    # 1. Map non-Latin-1 Turkish characters to standard ASCII letters for backwards compatibility
+    # with legacy stored data (preventing '?' replacement in WinAnsi/Latin-1 Type1 Helvetica):
     tr_map = {
-        'ı': 'i', 'İ': 'I',
-        'ğ': 'g', 'Ğ': 'G',
-        'ş': 's', 'Ş': 'S',
+        '\u0131': 'i', '\u0130': 'I',
+        '\u011f': 'g', '\u011e': 'G',
+        '\u015f': 's', '\u015e': 'S',
     }
     for k, v in tr_map.items():
         s = s.replace(k, v)
         
-    # 2. Tipografik tırnak, tire, ok ve sembolleri standart ASCII karşılıklarına dönüştür:
+    # 2. Replace typographic quotes, dashes, arrows, and symbols with standard ASCII equivalents:
     typo_map = {
         '’': "'", '‘': "'", '`': "'", '´': "'",
         '“': '"', '”': '"', '„': '"',
@@ -1897,22 +1966,22 @@ def sanitize_pdf_text(text: str) -> str:
     for k, v in typo_map.items():
         s = s.replace(k, v)
         
-    # 3. Satır sonu ve PDF kaçış karakterleri
+    # 3. Line breaks and PDF string escape characters
     s = s.replace('\r', ' ').replace('\n', ' ')
     s = s.replace('\\', '\\\\').replace('(', '\\(').replace(')', '\\)')
     
-    # 4. Latin-1 güvenli kodlama
+    # 4. Safe Latin-1 encoding
     return s.encode('latin-1', 'replace').decode('latin-1')
 
 
 # ---------------------------------------------------------------------------
-# PDF RAPOR ŞABLONU VE ÖZELLEŞTİRME MOTORU
+# PDF REPORT TEMPLATE AND CUSTOMIZATION ENGINE
 # ---------------------------------------------------------------------------
 DEFAULT_PDF_TEMPLATE_CONFIG = {
     "report_title": "PANOPTEXT.Q | Post-Quantum Cryptographic Audit Report",
     "report_subtitle": "Enterprise Post-Quantum Vulnerability & Network Asset Visibility Report",
-    "organization_name": "Kurumsal Siber Savunma ve Denetim Merkezi",
-    "classification_badge": "TLP:AMBER+STRICT | GIZLI / KURUMA OZEL",
+    "organization_name": "Enterprise Cyber Defense and Audit Center",
+    "classification_badge": "TLP:AMBER+STRICT | CONFIDENTIAL",
     "primary_color": "#0D5EAF",
     "custom_logo_b64": "",
     "custom_logo_width": 0,
@@ -1923,7 +1992,7 @@ DEFAULT_PDF_TEMPLATE_CONFIG = {
     "show_evidence_table": True,
     "show_ai_assessment": True,
     "footer_text": "PANOPTEXT.Q | Post-Quantum Cryptographic Audit Report - CONFIDENTIAL",
-    "legal_disclaimer": "Bu denetim raporu NIST FIPS 203/204/205 ve IETF RFC standartları uyarınca hazırlanmıştır. Bulgular denetim anındaki ağ ve kriptografi telemetrisini yansıtır."
+    "legal_disclaimer": "This audit report was prepared in accordance with NIST FIPS 203/204/205 and IETF RFC standards. Findings reflect network and cryptographic telemetry at the time of the audit."
 }
 
 def load_pdf_template_config():
@@ -1935,7 +2004,7 @@ def load_pdf_template_config():
                 cfg.update(loaded)
                 return cfg
         except Exception as e:
-            sys.stderr.write(f"PDF şablon yapılandırma dosyası okunamadı: {e}\n")
+            sys.stderr.write(f"Failed to read PDF template configuration file: {e}\n")
     return dict(DEFAULT_PDF_TEMPLATE_CONFIG)
 
 def save_pdf_template_config(cfg):
@@ -1943,12 +2012,12 @@ def save_pdf_template_config(cfg):
         with open(PDF_TEMPLATE_CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=2, ensure_ascii=False)
     except Exception as e:
-        sys.stderr.write(f"PDF şablon yapılandırma dosyası yazılamadı: {e}\n")
+        sys.stderr.write(f"Failed to write PDF template configuration file: {e}\n")
 
 PDF_TEMPLATE_CONFIG = load_pdf_template_config()
 
 def parse_jpeg_dimensions(data: bytes):
-    """Saf Python JPEG SOF marker ayrıştırıcısı. Harici kütüphane gerektirmez."""
+    """Pure Python JPEG SOF marker parser. Requires no external libraries."""
     if not data or len(data) < 4 or data[:2] != b"\xff\xd8":
         return None, None
     idx = 2
@@ -1978,7 +2047,7 @@ def parse_jpeg_dimensions(data: bytes):
     return None, None
 
 def hex_to_rgb_float(hex_str: str, default=(0.051, 0.369, 0.686)):
-    """#RRGGBB formatındaki renk kodunu (r, g, b) float üçlüsüne dönüştürür."""
+    """Converts a #RRGGBB hex color string into an (r, g, b) float tuple."""
     if not hex_str:
         return default
     s = hex_str.strip().lstrip("#")
@@ -2134,11 +2203,11 @@ class MinimalPDF:
         return bytes(out)
 
 def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_config: dict = None) -> bytes:
-    """Detaylı kurumsal bulgular PDF raporunu üretir.
-    Web arayüzündeki tüm kart ve modal bileşenleriyle (skor kırılımı, en zayıf halka,
-    yük dengeleyici/çoklu düğüm tutarlılığı, canlı probe kanıt tablosu, JA3 parmak izleri,
-    ham ServerHello/Alert telemetrisi) birebir eşleştirilmiştir.
-    Şablon yapılandırması (başlıklar, kurum adı, logo, renk, bölüm görünürlükleri) destekler.
+    """Generates a detailed enterprise findings PDF report.
+    Mirrors every web UI card and modal component (score breakdown, weakest link,
+    load balancer/multi-node consistency, live probe evidence table, JA3 fingerprints,
+    raw ServerHello/Alert telemetry).
+    Supports template customization (titles, organization name, logo, colors, section visibility).
     """
     if template_config is None:
         template_config = PDF_TEMPLATE_CONFIG
@@ -2147,14 +2216,14 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
     pdf = MinimalPDF(footer_text=footer_text)
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
-    # Tema Rengi (#0D5EAF veya yapılandırılmış renk)
+    # Theme Color (#0D5EAF or configured color)
     p_color = template_config.get("primary_color") or "#0D5EAF"
     p_r, p_g, p_b = hex_to_rgb_float(p_color)
 
-    # 1. Başlık Banner
+    # 1. Header Banner
     pdf.draw_rect(40, 775, 515, 45, p_r, p_g, p_b)
 
-    # Logo İşleme & Çizimi
+    # Logo Processing & Rendering
     has_logo = False
     logo_w_disp = 0.0
     logo_b64 = (template_config.get("custom_logo_b64") or "").strip()
@@ -2176,10 +2245,10 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
                 pdf.draw_image("CustomLogo", 46.0, logo_y, logo_w_disp, logo_h_disp)
                 has_logo = True
         except Exception as e:
-            sys.stderr.write(f"PDF logo yerleştirme hatası: {e}\n")
+            sys.stderr.write(f"PDF logo embedding error: {e}\n")
             has_logo = False
 
-    # Banner Metinleri
+    # Banner Texts
     text_start_x = (46.0 + logo_w_disp + 10.0) if has_logo else 52.0
     title_str = template_config.get("report_title") or DEFAULT_PDF_TEMPLATE_CONFIG["report_title"]
     subtitle_str = template_config.get("report_subtitle") or DEFAULT_PDF_TEMPLATE_CONFIG["report_subtitle"]
@@ -2202,14 +2271,14 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
 
     cls_badge = (template_config.get("classification_badge") or "").strip()
     if cls_badge:
-        disp_badge = cls_badge if len(cls_badge) <= 30 else cls_badge[:27] + "..."
-        is_strict = any(x in cls_badge for x in ["GIZLI", "STRICT", "RED"])
+        disp_badge = cls_badge if len(cls_badge) <= 32 else cls_badge[:29] + "..."
+        is_strict = any(x in cls_badge.upper() for x in ["CONFIDENTIAL", "RESTRICTED", "STRICT", "RED", "GIZLI"])
         b_r = 0.85 if is_strict else 0.25
         b_g = 0.2 if is_strict else 0.25
         b_b = 0.2 if is_strict else 0.3
-        pdf.draw_text(420, 752, disp_badge, font="F2", size=7.2, r=b_r, g=b_g, b=b_b)
+        pdf.draw_text(420, 752, disp_badge, font="F2", size=7.0, r=b_r, g=b_g, b=b_b)
 
-    # Bölüm Görünürlük Bayrakları
+    # Section Visibility Flags
     show_kpi = template_config.get("show_kpi_summary", True)
     show_sb = template_config.get("show_score_breakdown", True)
     show_lb = template_config.get("show_lb_audit", True)
@@ -2217,13 +2286,26 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
     show_ai = template_config.get("show_ai_assessment", True)
 
     if show_kpi:
-        # KPI Metrik Kutuları
-        cnt_compliant = sum(1 for a in assets if a.get("classification") in ["PQC_COMPLIANT", "COMPLIANT"] or a.get("pqc_status") == "COMPLIANT" or "Uyumlu" in str(a.get("hndl_verdict", "")))
-        cnt_review = sum(1 for a in assets if a.get("analyst_queue") or a.get("classification") == "UNCERTAIN_REVIEW" or "BELİRSİZ" in str(a.get("severity_label", "")))
+        # KPI Metric Boxes
+        cnt_compliant = sum(
+            1 for a in assets
+            if a.get("classification") in ["PQC_COMPLIANT", "COMPLIANT"]
+            or a.get("pqc_status") == "COMPLIANT"
+            or "Compliant" in str(a.get("hndl_verdict", ""))
+            or "Uyumlu" in str(a.get("hndl_verdict", ""))
+        )
+        cnt_review = sum(
+            1 for a in assets
+            if a.get("analyst_queue")
+            or a.get("classification") == "UNCERTAIN_REVIEW"
+            or "UNCERTAIN" in str(a.get("severity_label", "")).upper()
+            or "BEL\u0130RS\u0130Z" in str(a.get("severity_label", "")).upper()
+            or "BELIRSIZ" in str(a.get("severity_label", "")).upper()
+        )
         cnt_vulnerable = sum(1 for a in assets if a.get("classification") in ["CRITICAL_HNDL", "HNDL_EXPOSED", "LEGACY_BROKEN"] or a.get("severity") in ["HIGH", "CRITICAL"])
         cnt_transitional = max(0, len(assets) - cnt_compliant - cnt_review - cnt_vulnerable)
 
-        # 4 KPI Kartı (w=122, gap=9)
+        # 4 KPI Cards (w=122, gap=9)
         pdf.draw_rect(40, 700, 122, 36, 0.92, 0.98, 0.93, 0.3, 0.8, 0.4)
         pdf.draw_text(48, 722, "PQC COMPLIANT", font="F2", size=7.5, r=0.1, g=0.55, b=0.2)
         pdf.draw_text(48, 707, f"{cnt_compliant} Assets (Safe)", font="F1", size=8, r=0.15, g=0.15, b=0.15)
@@ -2259,11 +2341,11 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
             pdf.new_page()
             curr_y = 795
             pdf.draw_rect(40, curr_y - 20, 515, 20, p_r, p_g, p_b)
-            cont_title = f"{title_str[:32]} (Devam)" if len(title_str) > 32 else f"{title_str} (Devam)"
+            cont_title = f"{title_str[:32]} (Cont.)" if len(title_str) > 32 else f"{title_str} (Cont.)"
             pdf.draw_text(48, curr_y - 14, cont_title, font="F2", size=8.5, r=1, g=1, b=1)
             if asset_label:
                 lbl = asset_label if len(asset_label) <= 40 else asset_label[:37] + "..."
-                pdf.draw_text(270, curr_y - 14, f"Varlik: {lbl}", font="F1", size=7.5, r=0.85, g=0.92, b=1.0)
+                pdf.draw_text(270, curr_y - 14, f"Asset: {lbl}", font="F1", size=7.5, r=0.85, g=0.92, b=1.0)
             pdf.draw_text(485, curr_y - 14, f"{now_str[:10]}", font="F1", size=7.5, r=0.85, g=0.92, b=1.0)
             curr_y -= 30
             return True
@@ -2277,26 +2359,33 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
         target = asset.get("target") or f"{asset.get('host', 'unknown')}:{asset.get('port', '')}"
         asset_id = asset.get("id", f"NET-{idx+1}")
 
-        is_unc = bool(asset.get("analyst_queue") or asset.get("classification") == "UNCERTAIN_REVIEW" or "BELİRSİZ" in str(asset.get("severity_label", "")) or "BELIRSIZ" in str(asset.get("severity_label", "")))
+        sev_lbl_upper = str(asset.get("severity_label", "")).upper()
+        is_unc = bool(
+            asset.get("analyst_queue")
+            or asset.get("classification") == "UNCERTAIN_REVIEW"
+            or "UNCERTAIN" in sev_lbl_upper
+            or "BEL\u0130RS\u0130Z" in sev_lbl_upper
+            or "BELIRSIZ" in sev_lbl_upper
+        )
         is_comp = bool(asset.get("classification") in ["PQC_COMPLIANT", "COMPLIANT"] or asset.get("pqc_status") == "COMPLIANT")
         is_trans = bool(asset.get("classification") == "TRANSITIONAL_HYBRID" or "TRANSITIONAL" in str(asset.get("classification", "")))
 
         if is_unc:
             brd_r, brd_g, brd_b = 0.65, 0.25, 0.85
-            badge_text = "BELIRSIZ (Analist Incelemesi Gerekli)"
-            risk_level_str = "INCELEME BEKLIYOR"
+            badge_text = "UNCERTAIN (Analyst Review Required)"
+            risk_level_str = "REVIEW PENDING"
         elif is_comp:
             brd_r, brd_g, brd_b = 0.15, 0.65, 0.30
-            badge_text = "UYUMLU (Post-Kuantum Korumali)"
-            risk_level_str = "GUVENLI"
+            badge_text = "COMPLIANT (Post-Quantum Protected)"
+            risk_level_str = "SAFE"
         elif is_trans:
             brd_r, brd_g, brd_b = 0.05, 0.60, 0.80
-            badge_text = "GECIS DONEMI (Hibrit KEX)"
-            risk_level_str = "ORTA RISK"
+            badge_text = "TRANSITIONAL (Hybrid KEX)"
+            risk_level_str = "MEDIUM RISK"
         else:
             brd_r, brd_g, brd_b = 0.90, 0.25, 0.20
-            badge_text = "HNDL TEHDIDI (Kuantum Kirilgan)"
-            risk_level_str = "KRITIK RISK"
+            badge_text = "HNDL THREAT (Quantum Vulnerable)"
+            risk_level_str = "CRITICAL RISK"
 
         raw_score = (
             asset.get("risk_score")
@@ -2312,53 +2401,53 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
             except Exception:
                 clean_score = 0
 
-        # Temel Alanlar
+        # Core Fields
         ip = asset.get("resolved_ip") or asset.get("host") or "unknown"
         seg = asset.get("network_segment") or asset.get("network_cidr") or "Unmapped Topology"
         proto = asset.get("protocol") or asset.get("tls_version") or "TCP"
         port = asset.get("port", "-")
-        cipher = asset.get("cipher_name") or "Bilinmiyor"
+        cipher = asset.get("cipher_name") or "Unknown"
         secret_bits = asset.get("secret_bits") or "-"
-        kex = asset.get("kex_status") or asset.get("kex_group") or "Bilinmiyor"
+        kex = asset.get("kex_status") or asset.get("kex_group") or "Unknown"
         cert_sub = asset.get("cert_subject") or asset.get("subject") or "N/A"
         cert_key = f"{asset.get('cert_key_size', '')} bit {asset.get('cert_sig_algo', '')}".strip() if asset.get("cert_key_size") else (asset.get("pub_key_desc") or "N/A")
-        disc = asset.get("discovery_method") or "CANLI_SOKET"
+        disc = asset.get("discovery_method") or "LIVE_SOCKET"
         scanned_at = asset.get("scanned_at") or asset.get("captured_at") or "-"
         not_after = asset.get("not_after") or "-"
 
         cipher_lines = wrap_pdf_multiline(f"Cipher Suite: {cipher} ({secret_bits} bit)", width=96)
         kex_lines = wrap_pdf_multiline(f"Quantum KEX Status: {kex}", width=96)
         pubkey_lines = wrap_pdf_multiline(f"Public Key / Algo: {cert_key}", width=96)
-        cert_lines = wrap_pdf_multiline(f"Certificate Subject: {cert_sub} [Gecerlilik: {not_after}]", width=96)
+        cert_lines = wrap_pdf_multiline(f"Certificate Subject: {cert_sub} [Valid Until: {not_after}]", width=96)
 
         # -------------------------------------------------------------------
-        # BÖLÜM 1: VARLIK BAŞLIK & KRİPTOGRAFİK KEŞİF KARTI (HER ZAMAN GÖSTERİLİR)
+        # SECTION 1: ASSET HEADER & CRYPTOGRAPHIC DISCOVERY CARD (ALWAYS SHOWN)
         # -------------------------------------------------------------------
         total_tech_lines = 2 + len(cipher_lines) + len(kex_lines) + len(pubkey_lines) + len(cert_lines)
         card1_h = 24 + (total_tech_lines * 11.5) + 10
 
         ensure_space(card1_h + 20, asset_label=target)
 
-        # Çerçeve ve Arka Plan
+        # Frame and Background
         pdf.draw_rect(40, curr_y - card1_h, 515, card1_h, 0.985, 0.99, 1.0, brd_r, brd_g, brd_b, line_width=1.0)
-        # Üst Başlık Şeridi
+        # Top Header Bar
         pdf.draw_rect(40, curr_y - 20, 515, 20, 0.94, 0.95, 0.98)
         header_target = f"[{asset_id}] {target}"
         if len(header_target) > 55:
             header_target = header_target[:52] + "..."
         pdf.draw_text(48, curr_y - 14, header_target, font="F2", size=8.5, r=p_r, g=p_g, b=p_b)
-        pdf.draw_text(260, curr_y - 14, f"Durum: {badge_text}", font="F2", size=7.8, r=brd_r, g=brd_g, b=brd_b)
-        pdf.draw_text(450, curr_y - 14, f"Skor: {clean_score}/100 ({risk_level_str})", font="F2", size=8.0, r=0.1, g=0.1, b=0.1)
+        pdf.draw_text(255, curr_y - 14, f"Status: {badge_text}", font="F2", size=7.5, r=brd_r, g=brd_g, b=brd_b)
+        pdf.draw_text(440, curr_y - 14, f"Score: {clean_score}/100 ({risk_level_str})", font="F2", size=7.5, r=0.1, g=0.1, b=0.1)
 
         y_pos = curr_y - 32
-        # Satır 1: Hedef & Cozumlenen IP ve Segment
-        pdf.draw_text(48, y_pos, f"Hedef: {target} (IP: {ip})", font="F1", size=7.5, r=0.3, g=0.3, b=0.3)
-        pdf.draw_text(300, y_pos, f"Ag Segmenti: {seg}", font="F1", size=7.5, r=0.3, g=0.3, b=0.3)
+        # Row 1: Target, Resolved IP, and Network Segment
+        pdf.draw_text(48, y_pos, f"Target: {target} (IP: {ip})", font="F1", size=7.5, r=0.3, g=0.3, b=0.3)
+        pdf.draw_text(300, y_pos, f"Network Segment: {seg}", font="F1", size=7.5, r=0.3, g=0.3, b=0.3)
 
-        # Satır 2: Transport & Discovery
+        # Row 2: Transport & Discovery
         y_pos -= 11.5
-        pdf.draw_text(48, y_pos, f"Tasima / Port: {proto} (Port {port})", font="F1", size=7.5, r=0.3, g=0.3, b=0.3)
-        pdf.draw_text(260, y_pos, f"Keşif / Zaman: {disc} ({scanned_at})", font="F1", size=7.5, r=0.4, g=0.4, b=0.4)
+        pdf.draw_text(48, y_pos, f"Transport / Port: {proto} (Port {port})", font="F1", size=7.5, r=0.3, g=0.3, b=0.3)
+        pdf.draw_text(260, y_pos, f"Discovery / Time: {disc} ({scanned_at})", font="F1", size=7.5, r=0.4, g=0.4, b=0.4)
 
         for l_str in cipher_lines:
             y_pos -= 11.5
@@ -2376,63 +2465,63 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
         curr_y -= (card1_h + 8)
 
         # -------------------------------------------------------------------
-        # BÖLÜM 2: AÇIKLANABİLİR SKORLAMA & EN ZAYIF HALKA ANALİZİ
+        # SECTION 2: EXPLAINABLE SCORING & WEAKEST-LINK ANALYSIS
         # -------------------------------------------------------------------
         sb = asset.get("score_breakdown") or {}
         components = sb.get("components") or []
         if show_sb and components:
-            w_sum = sb.get("weakest_link_summary") or "Kriptografik analiz modeli uygulandi."
-            w_sum_lines = wrap_pdf_multiline(f"Zayif Halka: {w_sum}", width=96)
+            w_sum = sb.get("weakest_link_summary") or "Cryptographic analysis model applied."
+            w_sum_lines = wrap_pdf_multiline(f"Weakest Link: {w_sum}", width=96)
             is_w_detected = sb.get("weakest_link_detected", False)
-            formula_str = sb.get("formula") or f"Toplam Risk = {clean_score}"
+            formula_str = sb.get("formula") or f"Total Risk = {clean_score}"
 
             needed_sb = 40 + (len(w_sum_lines) * line_h) + (len(components) * 36)
             ensure_space(min(needed_sb, 160), asset_label=target)
 
-            # Alt Başlık
+            # Sub-header
             pdf.draw_rect(40, curr_y - 18, 515, 18, 0.92, 0.94, 0.97, 0.8, 0.85, 0.9)
-            pdf.draw_text(48, curr_y - 12, "ACIKLANABILIR SKORLAMA VE EN ZAYIF HALKA ANALIZI", font="F2", size=8.0, r=p_r, g=p_g, b=p_b)
-            pdf.draw_text(420, curr_y - 12, f"Hesaplanan Risk: {clean_score} / 100", font="F2", size=8.0, r=brd_r, g=brd_g, b=brd_b)
+            pdf.draw_text(48, curr_y - 12, "EXPLAINABLE SCORING AND WEAKEST-LINK ANALYSIS", font="F2", size=8.0, r=p_r, g=p_g, b=p_b)
+            pdf.draw_text(420, curr_y - 12, f"Calculated Risk: {clean_score} / 100", font="F2", size=8.0, r=brd_r, g=brd_g, b=brd_b)
             curr_y -= 22
 
-            # Zayıf Halka Banner
+            # Weakest-Link Banner
             banner_h = 16 + (len(w_sum_lines) * 9.5) + (10 if is_w_detected else 0)
             ensure_space(banner_h + 10, asset_label=target)
 
             if is_w_detected:
                 pdf.draw_rect(40, curr_y - banner_h, 515, banner_h, 1.0, 0.96, 0.94, 0.95, 0.4, 0.2, line_width=0.8)
-                pdf.draw_text(48, curr_y - 10, "[!] EN ZAYIF HALKA KURALI UYARISI", font="F2", size=7.5, r=0.85, g=0.25, b=0.1)
+                pdf.draw_text(48, curr_y - 10, "[!] WEAKEST-LINK RULE WARNING", font="F2", size=7.5, r=0.85, g=0.25, b=0.1)
             else:
                 pdf.draw_rect(40, curr_y - banner_h, 515, banner_h, 0.94, 0.98, 0.95, 0.2, 0.7, 0.3, line_width=0.8)
-                pdf.draw_text(48, curr_y - 10, "[OK] KUANTUM GUVENLIK GUVENCESI", font="F2", size=7.5, r=0.1, g=0.55, b=0.2)
+                pdf.draw_text(48, curr_y - 10, "[OK] QUANTUM SECURITY ASSURANCE", font="F2", size=7.5, r=0.1, g=0.55, b=0.2)
 
             by = curr_y - 20
             for l_str in w_sum_lines:
                 pdf.draw_text(48, by, l_str, font="F1", size=7.2, r=0.15, g=0.15, b=0.15)
                 by -= 9.5
             if is_w_detected:
-                pdf.draw_text(48, by, "Ilke: Bir sistemin kuantum guvenligi en guclu bileseniyle degil, izin verdigi en zayif halka uzerinden belirlenir.", font="F1", size=6.8, r=0.45, g=0.25, b=0.1)
+                pdf.draw_text(48, by, "Principle: A system's quantum security is determined not by its strongest component, but by the weakest link it permits.", font="F1", size=6.8, r=0.45, g=0.25, b=0.1)
 
             curr_y -= (banner_h + 6)
 
-            # Formül Kutusu
+            # Formula Box
             ensure_space(18, asset_label=target)
             pdf.draw_rect(40, curr_y - 14, 515, 14, 0.96, 0.97, 0.98)
-            pdf.draw_text(48, curr_y - 10, f"Hesaplama Formulu: {formula_str}", font="F2", size=7.0, r=0.2, g=0.2, b=0.3)
+            pdf.draw_text(48, curr_y - 10, f"Calculation Formula: {formula_str}", font="F2", size=7.0, r=0.2, g=0.2, b=0.3)
             curr_y -= 18
 
-            # Bileşenler Tablosu / Listesi
+            # Components Table / List
             for comp in components:
-                c_title = comp.get("title") or "Risk Bileseni"
+                c_title = comp.get("title") or "Risk Component"
                 c_pts = comp.get("risk_points", 0)
-                c_pts_str = f"+{c_pts} Puan" if c_pts > 0 else f"{c_pts} Puan"
+                c_pts_str = f"+{c_pts} pts" if c_pts > 0 else f"{c_pts} pts"
                 c_status = comp.get("status_label") or comp.get("status") or "-"
                 c_cat = comp.get("category") or ""
                 c_val = comp.get("value") or "-"
                 c_exp = comp.get("explanation") or ""
 
-                val_lines = wrap_pdf_multiline(f"Deger: {c_val}", width=96)
-                exp_lines = wrap_pdf_multiline(f"Gerekce: {c_exp}", width=94)
+                val_lines = wrap_pdf_multiline(f"Value: {c_val}", width=96)
+                exp_lines = wrap_pdf_multiline(f"Rationale: {c_exp}", width=94)
                 comp_h = 16 + (len(val_lines) * 9.0) + (len(exp_lines) * 9.0) + 4
 
                 ensure_space(comp_h + 4, asset_label=target)
@@ -2471,12 +2560,12 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
             curr_y -= 6
 
         # -------------------------------------------------------------------
-        # BÖLÜM 3: YÜK DENGELEYİCİ & ÇOKLU DÜĞÜM KRİPTO TUTARLILIK DENETİMİ
+        # SECTION 3: LOAD BALANCER & MULTI-NODE CRYPTO CONSISTENCY AUDIT
         # -------------------------------------------------------------------
         lb = asset.get("load_balancer_audit") or asset.get("fallback_evidence", {}).get("load_balancer_audit")
         if show_lb and lb and (lb.get("total_resolved_ips", 0) > 0 or lb.get("node_samples") or lb.get("probed_ips")):
             is_inconsistent = lb.get("is_inconsistent", False)
-            lb_badge = lb.get("inconsistency_badge") or ("Dugum Politikasi Tutarlı" if not is_inconsistent else "DIKKAT: Dugum Tutarsizligi Tespit Edildi!")
+            lb_badge = lb.get("inconsistency_badge") or ("Node Policy Consistent" if not is_inconsistent else "WARNING: Node Inconsistency Detected!")
             tot_ips = lb.get("total_resolved_ips", 1)
             probed_cnt = lb.get("probed_nodes_count") or (len(lb.get("node_samples", [])) if lb.get("node_samples") else 1)
             inconsistencies = lb.get("inconsistency_details") or []
@@ -2490,20 +2579,20 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
             ensure_space(needed_lb, asset_label=target)
 
             pdf.draw_rect(40, curr_y - 18, 515, 18, 0.92, 0.94, 0.97, 0.8, 0.85, 0.9)
-            pdf.draw_text(48, curr_y - 12, "YUK DENGELEYICI VE COKLU DUGUM KRIPTO TUTARLILIK DENETIMI", font="F2", size=8.0, r=p_r, g=p_g, b=p_b)
+            pdf.draw_text(48, curr_y - 12, "LOAD BALANCER AND MULTI-NODE CRYPTO CONSISTENCY AUDIT", font="F2", size=8.0, r=p_r, g=p_g, b=p_b)
             lb_col_r, lb_col_g, lb_col_b = (0.85, 0.25, 0.1) if is_inconsistent else (0.15, 0.65, 0.3)
             pdf.draw_text(350, curr_y - 12, f"[{lb_badge}]", font="F2", size=7.2, r=lb_col_r, g=lb_col_g, b=lb_col_b)
             curr_y -= 22
 
-            desc_text = f"Hedef icin {tot_ips} IP cozumlandi, {probed_cnt} orneklem/dugum uzerinde kasitli ClientHello denemeleriyle tutarlilik denetlendi."
+            desc_text = f"Resolved {tot_ips} IP(s) for target; audited consistency across {probed_cnt} sample/node(s) using deliberate ClientHello probes."
             pdf.draw_text(48, curr_y - 8, desc_text, font="F1", size=7.2, r=0.25, g=0.25, b=0.25)
-            pdf.draw_text(48, curr_y - 18, f"Incelenen Dugumler / IP: {nodes_str or ip}", font="F1", size=7.0, r=0.35, g=0.35, b=0.45)
+            pdf.draw_text(48, curr_y - 18, f"Audited Nodes / IPs: {nodes_str or ip}", font="F1", size=7.0, r=0.35, g=0.35, b=0.45)
             curr_y -= 24
 
             if is_inconsistent and inconsistencies:
                 inc_h = 14 + (len(inconsistencies) * 11)
                 pdf.draw_rect(40, curr_y - inc_h, 515, inc_h, 1.0, 0.94, 0.94, 0.9, 0.3, 0.2, line_width=0.7)
-                pdf.draw_text(46, curr_y - 9, "Tespit Edilen Dugum Ayrisma Ayrintilari:", font="F2", size=7.2, r=0.85, g=0.2, b=0.1)
+                pdf.draw_text(46, curr_y - 9, "Detected Node Divergence Details:", font="F2", size=7.2, r=0.85, g=0.2, b=0.1)
                 iy = curr_y - 19
                 for inc_item in inconsistencies:
                     pdf.draw_text(52, iy, f"* {inc_item}", font="F1", size=7.0, r=0.2, g=0.1, b=0.1)
@@ -2513,7 +2602,7 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
             curr_y -= 4
 
         # -------------------------------------------------------------------
-        # BÖLÜM 4: KRİPTOGRAFİK FALLBACK MENŞEİ & CANLI ÇOKLU-PROTOKOL PROBE KANIT TABLOSU
+        # SECTION 4: CRYPTOGRAPHIC FALLBACK PROVENANCE & LIVE MULTI-PROTOCOL PROBE EVIDENCE TABLE
         # -------------------------------------------------------------------
         evidence = asset.get("fallback_evidence") or {}
         probes = evidence.get("probes") or []
@@ -2523,9 +2612,9 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
             ensure_space(60, asset_label=target)
 
             pdf.draw_rect(40, curr_y - 18, 515, 18, 0.92, 0.94, 0.97, 0.8, 0.85, 0.9)
-            pdf.draw_text(48, curr_y - 12, "KRIPTOGRAFIK FALLBACK MENSEI VE CANLI COKLU-PROTOKOL PROBE KANITI", font="F2", size=8.0, r=p_r, g=p_g, b=p_b)
-            prov_badge = audit.get("badge") or ("Dogrulanmis Canli El Sikisma Kaniti" if asset.get("fallback_detected") else "Yalnizca TLS 1.3 Zorunlu")
-            pdf.draw_text(350, curr_y - 12, f"Mense: [{prov_badge}]", font="F2", size=7.0, r=0.1, g=0.45, b=0.6)
+            pdf.draw_text(48, curr_y - 12, "CRYPTOGRAPHIC FALLBACK PROVENANCE & LIVE MULTI-PROTOCOL PROBE EVIDENCE", font="F2", size=7.5, r=p_r, g=p_g, b=p_b)
+            prov_badge = audit.get("badge") or ("Verified Live Handshake Evidence" if asset.get("fallback_detected") else "TLS 1.3 Enforced Only")
+            pdf.draw_text(365, curr_y - 12, f"Provenance: [{prov_badge}]", font="F2", size=6.6, r=0.1, g=0.45, b=0.6)
             curr_y -= 22
 
             ensure_space(24, asset_label=target)
@@ -2533,25 +2622,25 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
             sni_disp = evidence.get("sni_hostname") or asset.get("host") or "-"
             tgt_ip_disp = evidence.get("target_ip") or ip
             scan_time_disp = evidence.get("scanned_at") or scanned_at
-            pdf.draw_text(46, curr_y - 9, f"Hedef: {target} ({tgt_ip_disp})", font="F2", size=6.8, r=0.15, g=0.15, b=0.2)
+            pdf.draw_text(46, curr_y - 9, f"Target: {target} ({tgt_ip_disp})", font="F2", size=6.8, r=0.15, g=0.15, b=0.2)
             pdf.draw_text(210, curr_y - 9, f"SNI (RFC 6066): {sni_disp}", font="F1", size=6.8, r=p_r, g=p_g, b=p_b)
-            pdf.draw_text(360, curr_y - 9, f"Zaman: {scan_time_disp}", font="F1", size=6.8, r=0.3, g=0.3, b=0.3)
+            pdf.draw_text(360, curr_y - 9, f"Time: {scan_time_disp}", font="F1", size=6.8, r=0.3, g=0.3, b=0.3)
             pdf.draw_text(455, curr_y - 9, "WAF/IDS: [OK] 80-200ms", font="F2", size=6.8, r=0.15, g=0.6, b=0.25)
 
-            exp_note = audit.get("explanation") or ("Canli soket el sikismasiyla dogrulanmistir." if asset.get("fallback_detected") else "Hedef eski surumleri reddetmektedir.")
-            pdf.draw_text(46, curr_y - 17, f"Dogrulama Notu: {exp_note}", font="F1", size=6.6, r=0.35, g=0.35, b=0.4)
+            exp_note = audit.get("explanation") or ("Verified via live socket handshake." if asset.get("fallback_detected") else "Target rejects legacy protocol versions.")
+            pdf.draw_text(46, curr_y - 17, f"Verification Note: {exp_note}", font="F1", size=6.6, r=0.35, g=0.35, b=0.4)
             curr_y -= 26
 
-            # PROBE TELEMETRİ TABLOSU
+            # PROBE TELEMETRY TABLE
             def draw_probe_table_header():
                 nonlocal curr_y
                 pdf.draw_rect(40, curr_y - 15, 515, 15, 0.88, 0.91, 0.95, 0.75, 0.8, 0.86, line_width=0.8)
-                pdf.draw_text(44, curr_y - 11, "Protokol / Probe", font="F2", size=6.8, r=0.1, g=0.15, b=0.25)
-                pdf.draw_text(102, curr_y - 11, "Simule Edilen Istemci (JA3)", font="F2", size=6.8, r=0.1, g=0.15, b=0.25)
-                pdf.draw_text(214, curr_y - 11, "Durum", font="F2", size=6.8, r=0.1, g=0.15, b=0.25)
-                pdf.draw_text(270, curr_y - 11, "Muzakere Edilen Ciphersuite", font="F2", size=6.8, r=0.1, g=0.15, b=0.25)
-                pdf.draw_text(378, curr_y - 11, "Ham Sunucu Cevabi / Kanit (Raw Telemetry)", font="F2", size=6.8, r=0.1, g=0.15, b=0.25)
-                pdf.draw_text(520, curr_y - 11, "Gecikme", font="F2", size=6.8, r=0.1, g=0.15, b=0.25)
+                pdf.draw_text(44, curr_y - 11, "Protocol / Probe", font="F2", size=6.8, r=0.1, g=0.15, b=0.25)
+                pdf.draw_text(102, curr_y - 11, "Simulated Client (JA3)", font="F2", size=6.8, r=0.1, g=0.15, b=0.25)
+                pdf.draw_text(214, curr_y - 11, "Status", font="F2", size=6.8, r=0.1, g=0.15, b=0.25)
+                pdf.draw_text(270, curr_y - 11, "Negotiated Ciphersuite", font="F2", size=6.8, r=0.1, g=0.15, b=0.25)
+                pdf.draw_text(378, curr_y - 11, "Raw Server Response / Evidence (Raw Telemetry)", font="F2", size=6.8, r=0.1, g=0.15, b=0.25)
+                pdf.draw_text(520, curr_y - 11, "Latency", font="F2", size=6.8, r=0.1, g=0.15, b=0.25)
                 curr_y -= 15
 
             ensure_space(30, asset_label=target)
@@ -2596,9 +2685,9 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
                     y_c2 -= 8.5
 
                 if status == "ACCEPTED":
-                    pdf.draw_text(214, curr_y - 11, "[KABUL EDILDI]", font="F2", size=6.6, r=0.85, g=0.25, b=0.1)
+                    pdf.draw_text(214, curr_y - 11, "[ACCEPTED]", font="F2", size=6.6, r=0.85, g=0.25, b=0.1)
                 elif status == "REJECTED":
-                    pdf.draw_text(214, curr_y - 11, "[REDDEDILDI]", font="F2", size=6.6, r=0.15, g=0.65, b=0.25)
+                    pdf.draw_text(214, curr_y - 11, "[REJECTED]", font="F2", size=6.6, r=0.15, g=0.65, b=0.25)
                 elif status == "ENFORCED":
                     pdf.draw_text(214, curr_y - 11, "[ENFORCED]", font="F2", size=6.6, r=0.051, g=0.45, b=0.8)
                 else:
@@ -2621,27 +2710,27 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
                 curr_y -= row_h
 
             ensure_space(14, asset_label=target)
-            pdf.draw_text(42, curr_y - 8, "* Tum probe denemeleri, kasitli ClientHello paketleri gonderilerek ve donen ServerHello/Alert kanitiyla kaydedilmistir.", font="F1", size=6.2, r=0.4, g=0.4, b=0.45)
+            pdf.draw_text(42, curr_y - 8, "* All probe attempts were recorded by sending deliberate ClientHello packets with returned ServerHello/Alert evidence.", font="F1", size=6.2, r=0.4, g=0.4, b=0.45)
             curr_y -= 16
 
         # -------------------------------------------------------------------
-        # BÖLÜM 5: KRİPTOANALİZ, HNDL VERDICT, REMEDIATION & AI ANALYST
+        # SECTION 5: CRYPTANALYSIS, HNDL VERDICT, REMEDIATION & AI ANALYST
         # -------------------------------------------------------------------
         if show_ai:
-            hndl_raw = asset.get("hndl_verdict") or "Kriptografik analiz bilgisi mevcut degil."
-            rec_raw = asset.get("nist_recommendation") or asset.get("remediation") or "Ag konfigurasyonu ve post-kuantum gecis planini denetleyin."
+            hndl_raw = asset.get("hndl_verdict") or "Cryptographic analysis information unavailable."
+            rec_raw = asset.get("nist_recommendation") or asset.get("remediation") or "Audit network configuration and post-quantum migration plan."
             ai_note = asset.get("ai_topology_note") or asset.get("ai_analyst_note")
 
-            hndl_lines = wrap_pdf_multiline(f"Kriptoanaliz & HNDL Degerlendirmesi: {hndl_raw}", width=96)
-            rec_lines = wrap_pdf_multiline(f"Gecis Yol Haritasi (NIST Standardi): {rec_raw}", width=96)
+            hndl_lines = wrap_pdf_multiline(f"Cryptanalysis & HNDL Assessment: {hndl_raw}", width=96)
+            rec_lines = wrap_pdf_multiline(f"Migration Roadmap (NIST Standard): {rec_raw}", width=96)
             ai_lines = []
             if ai_note:
                 if isinstance(ai_note, dict):
                     comm = ai_note.get("commentary", "")
                     r_ai = ai_note.get("recommendation", "")
-                    ai_full = f"AI Analist Degerlendirmesi: {comm} [Oneri: {r_ai}]" if r_ai else f"AI Analist Degerlendirmesi: {comm}"
+                    ai_full = f"AI Analyst Assessment: {comm} [Recommendation: {r_ai}]" if r_ai else f"AI Analyst Assessment: {comm}"
                 else:
-                    ai_full = f"AI Analist Degerlendirmesi: {str(ai_note)}"
+                    ai_full = f"AI Analyst Assessment: {str(ai_note)}"
                 ai_lines = wrap_pdf_multiline(ai_full, width=96)
 
             total_narrative_h = 16 + (len(hndl_lines) * 9.5) + 6 + (len(rec_lines) * 9.5) + (len(ai_lines) * 9.5 if ai_lines else 0)
@@ -2676,15 +2765,15 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
         curr_y -= 14
 
     # -----------------------------------------------------------------------
-    # YASAL UYARI VE DENETİM SORUMLULUK REDDİ BEYANI (LEGAL DISCLAIMER)
+    # LEGAL NOTICE AND AUDIT DISCLAIMER
     # -----------------------------------------------------------------------
     disclaimer_raw = (template_config.get("legal_disclaimer") or "").strip()
     if disclaimer_raw:
-        disc_lines = wrap_pdf_multiline(f"Denetim Bildirimi: {disclaimer_raw}", width=94)
+        disc_lines = wrap_pdf_multiline(f"Audit Notice: {disclaimer_raw}", width=94)
         disc_h = 16 + (len(disc_lines) * 9.0)
         ensure_space(disc_h + 10)
         pdf.draw_rect(40, curr_y - disc_h, 515, disc_h, 0.97, 0.97, 0.98, 0.85, 0.86, 0.90, line_width=0.6)
-        pdf.draw_text(48, curr_y - 9, "YASAL BILDIRIM VE DENETIM SORUMLULUK REDDI BEYANI", font="F2", size=7.0, r=0.3, g=0.3, b=0.4)
+        pdf.draw_text(48, curr_y - 9, "LEGAL NOTICE AND AUDIT DISCLAIMER", font="F2", size=7.0, r=0.3, g=0.3, b=0.4)
         dy = curr_y - 18
         for dl in disc_lines:
             pdf.draw_text(48, dy, dl, font="F1", size=6.5, r=0.4, g=0.4, b=0.45)
@@ -2694,10 +2783,10 @@ def generate_pdf_findings_report(assets: list, auditor: str = "admin", template_
     return pdf.build()
 
 def generate_cbom_report(assets: list, auditor: str = "admin") -> dict:
-    """Üretilen tüm aktif ve pasif kriptografik bulguları
-    resmi CycloneDX v1.6 CBOM (Cryptography Bill of Materials) standardında serileştirir.
-    NIST FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), FIPS 205 (SLH-DSA) ve SP 800 kripto standartları
-    ile tam uyumlu kriptografik özellikler ve HNDL zafiyet tanımları içerir.
+    """Serializes all generated active and passive cryptographic findings
+    into the official CycloneDX v1.6 CBOM (Cryptography Bill of Materials) standard.
+    Includes cryptographic properties and HNDL vulnerability definitions fully aligned
+    with NIST FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), FIPS 205 (SLH-DSA), and SP 800 standards.
     """
     now_utc = datetime.now(timezone.utc)
     timestamp_str = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -2774,7 +2863,7 @@ def generate_cbom_report(assets: list, auditor: str = "admin") -> dict:
         classification = str(asset.get("classification") or "UNCERTAIN_REVIEW")
         remediation_action = str(asset.get("remediation_action") or asset.get("nist_recommendation") or "")
         discovery_method = str(asset.get("discovery_method") or "ACTIVE_SCAN")
-        segment = str(asset.get("network_segment") or asset.get("network_cidr") or "Tanımsız / Dış Segment")
+        segment = str(asset.get("network_segment") or asset.get("network_cidr") or "Undefined / External Segment")
         scanned_at = str(asset.get("scanned_at") or asset.get("captured_at") or timestamp_str)
 
         raw_score = (
@@ -2798,7 +2887,7 @@ def generate_cbom_report(assets: list, auditor: str = "admin") -> dict:
         service_depends_on = []
         child_crypto_components = []
 
-        # 1. Protokol Kripto Bileşeni (TLS / SSH vb.)
+        # 1. Protocol Crypto Component (TLS / SSH etc.)
         proto_ref = f"crypto-proto-{asset_id}"
         service_depends_on.append(proto_ref)
         p_lower = proto.lower()
@@ -2813,14 +2902,14 @@ def generate_cbom_report(assets: list, auditor: str = "admin") -> dict:
                 "protocolProperties": {
                     "type": proto_type,
                     "version": proto,
-                    "cipherSuites": [{"name": cipher}] if cipher and cipher != "Bilinmiyor" else []
+                    "cipherSuites": [{"name": cipher}] if cipher and cipher != "Unknown" else []
                 }
             }
         }
         child_crypto_components.append(proto_comp)
 
-        # 2. Simetrik Şifreleme Algoritması (Cipher Suite)
-        if cipher and cipher != "Bilinmiyor":
+        # 2. Symmetric Encryption Algorithm (Cipher Suite)
+        if cipher and cipher != "Unknown":
             cipher_ref = f"crypto-cipher-{asset_id}"
             service_depends_on.append(cipher_ref)
             try:
@@ -2856,8 +2945,8 @@ def generate_cbom_report(assets: list, auditor: str = "admin") -> dict:
             }
             child_crypto_components.append(cipher_comp)
 
-        # 3. Asimetrik Anahtar Değişimi & Kuantum KEX (KEM / Key Agreement)
-        kex_label = kex if kex and kex != "Bilinmiyor" else (f"{pub_key_type}-{key_size}" if pub_key_type else "")
+        # 3. Asymmetric Key Exchange & Quantum KEX (KEM / Key Agreement)
+        kex_label = kex if kex and kex != "Unknown" else (f"{pub_key_type}-{key_size}" if pub_key_type else "")
         if kex_label:
             kex_ref = f"crypto-kex-{asset_id}"
             service_depends_on.append(kex_ref)
@@ -2897,7 +2986,7 @@ def generate_cbom_report(assets: list, auditor: str = "admin") -> dict:
             }
             child_crypto_components.append(kex_comp)
 
-        # 4. X.509 Sertifikası ve Genel Anahtar (Certificate)
+        # 4. X.509 Certificate and Public Key (Certificate)
         if cert_sub and cert_sub != "N/A":
             cert_ref = f"crypto-cert-{asset_id}"
             service_depends_on.append(cert_ref)
@@ -2923,7 +3012,7 @@ def generate_cbom_report(assets: list, auditor: str = "admin") -> dict:
             }
             child_crypto_components.append(cert_comp)
 
-        # Ana Servis Bileşeni (Host:Port Endpoint)
+        # Primary Service Component (Host:Port Endpoint)
         service_comp = {
             "type": "service",
             "bom-ref": service_ref,
@@ -2944,7 +3033,7 @@ def generate_cbom_report(assets: list, auditor: str = "admin") -> dict:
             "components": child_crypto_components
         }
 
-        # Dış HNDL Tehdit Sinyali (CT Anomali) Korelasyonu
+        # External HNDL Threat Signal (CT Anomaly) Correlation
         ct_anomalies = []
         try:
             target_host = str(asset.get("host") or target.split(":")[0]).lower()
@@ -2957,19 +3046,19 @@ def generate_cbom_report(assets: list, auditor: str = "admin") -> dict:
             pass
 
         if ct_anomalies or asset.get("hndl_external_signal"):
-            signal_detail = f"Beklenmeyen CA sertifikası yayınlandı ({ct_anomalies[0].get('issuer_ca', '')[:60]})" if ct_anomalies else "Aktif HNDL CT tehdit sinyali mevcut"
+            signal_detail = f"Unexpected CA certificate issued ({ct_anomalies[0].get('issuer_ca', '')[:60]})" if ct_anomalies else "Active HNDL CT threat signal present"
             service_comp["properties"].append({"name": "panoptextq:hndl_external_signal", "value": "ACTIVE_CT_ANOMALY"})
             service_comp["properties"].append({"name": "panoptextq:hndl_signal_detail", "value": signal_detail})
 
         cbom["components"].append(service_comp)
 
-        # Bağımlılık Ağacı
+        # Dependency Tree
         cbom["dependencies"].append({
             "ref": service_ref,
             "dependsOn": service_depends_on
         })
 
-        # Kuantum / HNDL Zafiyet Kaydı (Eğer varlık zafiyet barındırıyorsa)
+        # Quantum / HNDL Vulnerability Record (if asset contains vulnerabilities)
         if is_vulnerable or clean_score >= 40 or ct_anomalies:
             if severity.upper() in ["CRITICAL", "IMMEDIATE"] or classification == "CRITICAL_HNDL" or clean_score >= 80 or ct_anomalies:
                 vuln_severity = "critical"
@@ -2982,7 +3071,7 @@ def generate_cbom_report(assets: list, auditor: str = "admin") -> dict:
 
             vuln_detail_str = f"Target: {target}. Negotiated Cipher: {cipher or '-'}. KEX: {kex_label or '-'}. Public Key: {pub_key_type} {key_size} bit. Susceptible to Shor's algorithm."
             if ct_anomalies:
-                vuln_detail_str += f" [HNDL Sinyal Uyarısı: Beklenmeyen CA '{ct_anomalies[0].get('issuer_ca', '')[:50]}' sertifika üretti (Potansiyel dinleme/MitM hazırlığı)]"
+                vuln_detail_str += f" [HNDL Signal Alert: Unexpected CA '{ct_anomalies[0].get('issuer_ca', '')[:50]}' issued a certificate (Potential interception/MitM preparation)]"
 
             vuln_entry = {
                 "bom-ref": f"vuln-pqc-{asset_id}",
@@ -3008,7 +3097,7 @@ def generate_cbom_report(assets: list, auditor: str = "admin") -> dict:
             }
             cbom["vulnerabilities"].append(vuln_entry)
 
-    # Kök bağımlılık
+    # Root dependency
     cbom["dependencies"].insert(0, {
         "ref": "panoptextq-cbom-root",
         "dependsOn": root_depends_on
@@ -3016,42 +3105,42 @@ def generate_cbom_report(assets: list, auditor: str = "admin") -> dict:
 
     return cbom
 
-# Onaylı Terminoloji ve Ton Sözlüğü (NIST, RFC & Kuantum Kriptografi Standartları)
+# Approved Terminology and Tone Glossary (NIST, RFC & Quantum Cryptography Standards)
 LLM_APPROVED_GLOSSARY = {
-    "NIST_FIPS_203": "NIST FIPS 203 (ML-KEM / Kyber): Post-Kuantum Modüler Kafes Tabanlı Anahtar Kapsülleme Mekanizması standardı.",
-    "NIST_FIPS_204": "NIST FIPS 204 (ML-DSA / Dilithium): Post-Kuantum Modüler Kafes Tabanlı Dijital İmza Standardı.",
-    "NIST_FIPS_205": "NIST FIPS 205 (SLH-DSA / SPHINCS+): Durumsuz Özet Tabanlı Dijital İmza Standardı.",
-    "TLS_1_3": "RFC 8446 TLS 1.3: Eski ve zayıf şifre paketlerini (RSA kex, CBC modları) kaldıran modern taşıma katmanı standardı.",
-    "HNDL": "HNDL (Harvest Now, Decrypt Later): 'Şimdi Topla, Sonra Deşifre Et' tehdit modeli; şifreli oturumların bugünden kaydedilip CRQC ile gelecekte çözülmesi.",
-    "CRQC": "CRQC (Cryptographically Relevant Quantum Computer): Asimetrik kriptografiyi kırabilecek kapasitedeki kuantum bilgisayar.",
-    "SHOR": "Shor Algoritması: Asimetrik kriptosistemleri (RSA, DH, ECDHE) polinom zamanda kıran kuantum algoritması.",
-    "GROVER": "Grover Algoritması: Simetrik arama uzayını kareköküne indiren kuantum algoritması; AES-256'yı kuantuma karşı güvenli kılan faktör.",
-    "X25519MLKEM768": "X25519MLKEM768: Klasik X25519 ile kuantum-dirençli ML-KEM-768'i birleştiren hibrit anahtar değişim mekanizması."
+    "NIST_FIPS_203": "NIST FIPS 203 (ML-KEM / Kyber): Post-Quantum Module-Lattice-Based Key-Encapsulation Mechanism Standard.",
+    "NIST_FIPS_204": "NIST FIPS 204 (ML-DSA / Dilithium): Post-Quantum Module-Lattice-Based Digital Signature Standard.",
+    "NIST_FIPS_205": "NIST FIPS 205 (SLH-DSA / SPHINCS+): Stateless Hash-Based Digital Signature Standard.",
+    "TLS_1_3": "RFC 8446 TLS 1.3: Modern transport layer standard eliminating legacy and weak cipher suites (RSA kex, CBC modes).",
+    "HNDL": "HNDL (Harvest Now, Decrypt Later): Threat model where encrypted sessions are recorded today and decrypted in the future with a CRQC.",
+    "CRQC": "CRQC (Cryptographically Relevant Quantum Computer): A quantum computer capable of breaking asymmetric cryptography.",
+    "SHOR": "Shor's Algorithm: A quantum algorithm that breaks asymmetric cryptosystems (RSA, DH, ECDHE) in polynomial time.",
+    "GROVER": "Grover's Algorithm: A quantum algorithm that reduces symmetric search space to its square root; the factor keeping AES-256 quantum-safe.",
+    "X25519MLKEM768": "X25519MLKEM768: Hybrid key exchange mechanism combining classical X25519 with quantum-resistant ML-KEM-768."
 }
 
-LLM_SYSTEM_PROMPT = """Sen Panoptext.Q Post-Quantum Güvenlik ve Kriptografik Zafiyet Platformu için çalışan Kıdemli Kuantum Kriptografi ve Siber Risk Uzmanısın.
+LLM_SYSTEM_PROMPT = """You are a Senior Quantum Cryptography and Cyber Risk Specialist working for the Panoptext.Q Post-Quantum Security and Cryptographic Vulnerability Platform.
 
-TEMEL GÖREV VE KESİN KORKULUKLAR (STRICT GUARDRAILS):
-1. SANA GİRDİ OLARAK VERİLEN YAPILANDIRILMIŞ TEKNİK BİLGİLER (Protokol, Cipher Suite, Sertifika, Anahtar Boyutu, Fallback Durumu, Deterministik Severity ve HNDL Kararı) DEĞİŞTİRİLEMEZ GERÇEKLERDİR.
-2. ASLA YENİ BİR ZAFİYET UYDURMA, SEVERITY (CİDDİYET) DERECESİNİ DEĞİŞTİRME YA DA TARAMA MOTORUNUN VERDİĞİ HNDL VE SEVERITY KARARINI SORGULAMA.
-3. Deterministik motorun verdiği severity skorunu ve zafiyet durumunu olduğu gibi kabul et ve yalnızca bu teknik veriyi kurumsal, ölçülü, denetlenebilir ve profesyonel bir brifing diline çevir.
-4. Onaylı Terminoloji Sözlüğüne (NIST FIPS 203 ML-KEM, RFC 8446 TLS 1.3, HNDL - Harvest Now Decrypt Later, Shor Algoritması, Grover Algoritması, CRQC) kesinlikle sadık kal.
-5. Aşırı panik yaratan, spekülatif veya laubali ifadelerden kaçın; kurumsal siber denetim standartlarına (ISO 27001, NIST SP 800-52r2) uygun, ölçülü, net ve kanıta dayalı bir üslup kullan.
-6. Yanıtını YALNIZCA AŞAĞIDAKİ JSON ŞEMASINA UYGUN OLARAK ÜRET:
+CORE MISSION AND STRICT GUARDRAILS:
+1. THE STRUCTURED TECHNICAL DATA PROVIDED TO YOU AS INPUT (Protocol, Cipher Suite, Certificate, Key Size, Fallback Status, Deterministic Severity, and HNDL Verdict) ARE IMMUTABLE FACTS.
+2. NEVER INVENT A NEW VULNERABILITY, ALTER THE SEVERITY RATING, OR QUESTION THE HNDL AND SEVERITY VERDICT ISSUED BY THE SCANNING ENGINE.
+3. Accept the deterministic engine's severity score and vulnerability status exactly as provided, and solely translate this technical data into an enterprise-grade, measured, auditable, and professional briefing language.
+4. Strictly adhere to the Approved Terminology Glossary (NIST FIPS 203 ML-KEM, RFC 8446 TLS 1.3, HNDL - Harvest Now Decrypt Later, Shor's Algorithm, Grover's Algorithm, CRQC).
+5. Avoid alarmist, speculative, or informal phrasing; use a measured, clear, evidence-based tone aligned with enterprise cyber audit standards (ISO 27001, NIST SP 800-52r2).
+6. Produce your response STRICTLY CONFORMING TO THE FOLLOWING JSON SCHEMA:
 {
-  "executive_summary": "Üst yönetim ve CISO seviyesi için 2-3 cümlelik durum ve risk özeti",
-  "technical_analysis": "Tespit edilen protokol, cipher suite, anahtar boyutu ve el sıkışmanın teknik değerlendirmesi",
-  "quantum_threat_perspective": "Shor ve Grover algoritmaları ile HNDL (Harvest Now, Decrypt Later) tehdit modelinin bu varlık üzerindeki somut etkisinin analizi",
+  "executive_summary": "A 2-3 sentence status and risk summary for executive leadership and CISO level",
+  "technical_analysis": "Technical evaluation of the detected protocol, cipher suite, key size, and handshake",
+  "quantum_threat_perspective": "Analysis of the concrete impact of Shor's and Grover's algorithms and the HNDL (Harvest Now, Decrypt Later) threat model on this asset",
   "remediation_roadmap": [
-    "Adım 1: Kısa vadeli acil yapılandırma adımı",
-    "Adım 2: Orta vadeli PQC / FIPS 203 göç adımı",
-    "Adım 3: Uzun vadeli denetim ve politika adımı"
+    "Step 1: Short-term immediate configuration step",
+    "Step 2: Medium-term PQC / FIPS 203 migration step",
+    "Step 3: Long-term governance and policy step"
   ]
 }
 """
 
 def build_deterministic_input(asset: dict) -> dict:
-    """Yalnızca deterministik tarama motorunun çıkardığı yapılandırılmış teknik veriyi filtreler."""
+    """Filters only the structured technical data produced by the deterministic scanning engine."""
     return {
         "target": asset.get("target"),
         "port": asset.get("port"),
@@ -3072,7 +3161,7 @@ def build_deterministic_input(asset: dict) -> dict:
         "predicted_service": asset.get("predicted_service", "-"),
         "is_operational": asset.get("is_operational", False),
         "deterministic_severity": asset.get("severity", "MEDIUM"),
-        "deterministic_severity_label": asset.get("severity_label", "ORTA"),
+        "deterministic_severity_label": asset.get("severity_label", "MEDIUM"),
         "deterministic_confidence_pct": asset.get("confidence_pct", 50),
         "deterministic_classification": asset.get("classification", "TRANSITIONAL"),
         "deterministic_hndl_verdict": asset.get("hndl_verdict", "-"),
@@ -3102,7 +3191,7 @@ class GeminiLLMProvider(BaseLLMProvider):
 
     def test_connection(self) -> dict:
         if not self.api_key:
-            return {"success": False, "latency_ms": 0, "message": "API anahtarı belirtilmedi.", "model": self.model}
+            return {"success": False, "latency_ms": 0, "message": "API key not provided.", "model": self.model}
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(self.model)}:generateContent?key={urllib.parse.quote(self.api_key)}"
         test_payload = {
@@ -3131,7 +3220,7 @@ class GeminiLLMProvider(BaseLLMProvider):
                 return {
                     "success": False,
                     "latency_ms": latency_ms,
-                    "message": "Gemini API boş yanıt döndürdü.",
+                    "message": "Gemini API returned an empty response.",
                     "model": self.model
                 }
             res_json = json.loads(body)
@@ -3140,14 +3229,14 @@ class GeminiLLMProvider(BaseLLMProvider):
                 return {
                     "success": True,
                     "latency_ms": latency_ms,
-                    "message": f"Gemini API bağlantısı başarılı ({self.model}). Yanıt süresi: {latency_ms} ms",
+                    "message": f"Gemini API connection successful ({self.model}). Response time: {latency_ms} ms",
                     "model": self.model
                 }
             else:
                 return {
                     "success": False,
                     "latency_ms": latency_ms,
-                    "message": "Gemini API yanıt verdi fakat aday içerik bulunamadı.",
+                    "message": "Gemini API responded, but no candidate content was found.",
                     "model": self.model
                 }
         except urllib.error.HTTPError as e:
@@ -3160,17 +3249,17 @@ class GeminiLLMProvider(BaseLLMProvider):
                     err_msg = f"HTTP {e.code}: {err_data['error']['message']}"
             except Exception:
                 pass
-            return {"success": False, "latency_ms": latency_ms, "message": f"Bağlantı hatası: {err_msg}", "model": self.model}
+            return {"success": False, "latency_ms": latency_ms, "message": f"Connection error: {err_msg}", "model": self.model}
         except Exception as e:
             latency_ms = int((time.time() - t0) * 1000)
-            return {"success": False, "latency_ms": latency_ms, "message": f"Ağ / Bağlantı hatası: {str(e)}", "model": self.model}
+            return {"success": False, "latency_ms": latency_ms, "message": f"Network / Connection error: {str(e)}", "model": self.model}
 
     def generate_briefing(self, deterministic_input: dict) -> dict:
         if not self.api_key:
-            raise ValueError("Gemini API anahtarı girilmemiş.")
+            raise ValueError("Gemini API key is not configured.")
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(self.model)}:generateContent?key={urllib.parse.quote(self.api_key)}"
-        user_prompt = f"{LLM_SYSTEM_PROMPT}\n\nDeterministik Tarama Motoru Bulgusu (Teknik Veri Asla Değiştirilemez):\n{json.dumps(deterministic_input, ensure_ascii=False, indent=2)}\n\nLütfen yalnızca istenen JSON şemasında yanıt döndür."
+        user_prompt = f"{LLM_SYSTEM_PROMPT}\n\nDeterministic Scanning Engine Finding (Technical Data Must Never Be Altered):\n{json.dumps(deterministic_input, ensure_ascii=False, indent=2)}\n\nPlease return a response strictly in the requested JSON schema."
 
         request_data = {
             "contents": [
@@ -3195,10 +3284,10 @@ class GeminiLLMProvider(BaseLLMProvider):
             res_json = json.loads(body)
             candidates = res_json.get("candidates", [])
             if not candidates:
-                raise ValueError("LLM modeli içerik üretemedi.")
+                raise ValueError("LLM model failed to generate content.")
             parts = candidates[0].get("content", {}).get("parts", [])
             if not parts:
-                raise ValueError("LLM yanıt parçası boş.")
+                raise ValueError("LLM response part is empty.")
             raw_text = parts[0].get("text", "").strip()
 
             cleaned_text = raw_text
@@ -3219,25 +3308,25 @@ class GeminiLLMProvider(BaseLLMProvider):
             }
 
     def analyze_uncertain_finding(self, finding_data: dict) -> dict:
-        """Yalnızca 'BELİRSİZ: Analist İncelemesi Gerektirir' bulguları için AI analist notu üretir."""
+        """Generates an AI analyst note exclusively for 'UNCERTAIN: Requires Analyst Review' findings."""
         if not self.api_key:
             return {}
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(self.model)}:generateContent?key={urllib.parse.quote(self.api_key)}"
-        target = finding_data.get('target') or f"{finding_data.get('host', finding_data.get('dst_ip', 'Bilinmeyen'))}:{finding_data.get('port', '')}"
+        target = finding_data.get('target') or f"{finding_data.get('host', finding_data.get('dst_ip', 'Unknown'))}:{finding_data.get('port', '')}"
         template = (self.analyst_prompt or "").strip() or LLM_CONFIG.get("analyst_prompt") or DEFAULT_ANALYST_PROMPT
 
         replacements = {
             "{target}": str(target),
-            "{resolved_ip}": str(finding_data.get('resolved_ip') or finding_data.get('dst_ip') or finding_data.get('src_ip') or finding_data.get('host', 'Bilinmeyen')),
-            "{network_segment}": str(finding_data.get('network_segment') or 'Tanımsız (Topoloji Dışı)'),
+            "{resolved_ip}": str(finding_data.get('resolved_ip') or finding_data.get('dst_ip') or finding_data.get('src_ip') or finding_data.get('host', 'Unknown')),
+            "{network_segment}": str(finding_data.get('network_segment') or 'Undefined (Out of Topology)'),
             "{port}": str(finding_data.get('port', '-')),
-            "{tls_version}": str(finding_data.get('tls_version') or finding_data.get('protocol', 'Bilinmeyen')),
-            "{predicted_service}": str(finding_data.get('predicted_service', 'Bilinmeyen')),
-            "{actual_service}": str(finding_data.get('actual_service', 'Doğrulanamadı')),
-            "{dpi_signature}": str(finding_data.get('dpi_signature') or 'Tanımsız Hedef / Eşleşme Yok'),
-            "{cipher_name}": str(finding_data.get('cipher_name', 'Bilinmiyor')),
-            "{kex_status}": str(finding_data.get('kex_status', 'Bilinmiyor')),
-            "{hndl_verdict}": str(finding_data.get('hndl_verdict') or 'Tanımsız ağ segmenti ve doğrulanamayan paket akışı')
+            "{tls_version}": str(finding_data.get('tls_version') or finding_data.get('protocol', 'Unknown')),
+            "{predicted_service}": str(finding_data.get('predicted_service', 'Unknown')),
+            "{actual_service}": str(finding_data.get('actual_service', 'Unverified')),
+            "{dpi_signature}": str(finding_data.get('dpi_signature') or 'Unmapped Target / No Match'),
+            "{cipher_name}": str(finding_data.get('cipher_name', 'Unknown')),
+            "{kex_status}": str(finding_data.get('kex_status', 'Unknown')),
+            "{hndl_verdict}": str(finding_data.get('hndl_verdict') or 'Undefined network segment and unverified packet stream')
         }
         prompt_text = template
         for k, v in replacements.items():
@@ -3272,32 +3361,32 @@ class GeminiLLMProvider(BaseLLMProvider):
             return {
                 "commentary": parsed.get("commentary", "").strip(),
                 "recommendation": parsed.get("recommendation", "").strip(),
-                "source": f"Yapay Zeka ({self.model})",
+                "source": f"Artificial Intelligence ({self.model})",
                 "analyzed_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
                 "is_ai": True,
-                "status": "BELİRSİZ: Analist İncelemesi Gerektirir"
+                "status": "UNCERTAIN: Requires Analyst Review"
             }
 
     def interpret_unmapped_packet(self, packet_data: dict) -> dict:
         if not self.api_key:
             return {}
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(self.model)}:generateContent?key={urllib.parse.quote(self.api_key)}"
-        prompt_text = f"""Sen Panoptext.Q Ağ Güvenliği ve Kriptografik Risk Danışmanısın.
-Aşağıdaki TLS el sıkışma paketi, kurumun kayıtlı Ağ Topolojisi CIDR blokları DIŞINDA kalan TANIMSIZ bir kaynak IP'den yakalanmıştır.
+        prompt_text = f"""You are a Panoptext.Q Network Security and Cryptographic Risk Advisor.
+The following TLS handshake packet was captured from an UNMAPPED source IP OUTSIDE the organization's registered Network Topology CIDR blocks.
 
-Paket Bilgileri:
-- Kaynak IP (Source IP): {packet_data.get('src_ip')}
-- Hedef: {packet_data.get('dst_ip')}:{packet_data.get('port')}
-- Protokol: {packet_data.get('protocol')}
+Packet Details:
+- Source IP: {packet_data.get('src_ip')}
+- Target: {packet_data.get('dst_ip')}:{packet_data.get('port')}
+- Protocol: {packet_data.get('protocol')}
 - Cipher Suite: {packet_data.get('cipher_name')}
-- Anahtar Değişimi: {packet_data.get('kex_status')}
+- Key Exchange: {packet_data.get('kex_status')}
 
-KESİN KURALLAR:
-1. Bu tanımsız ağ trafiği hakkında kurumsal ağ güvenliği, gölge BT (Shadow IT) ve segmentasyon anomalisi açısından 2-3 cümlelik profesyonel bir analist değerlendirmesi ('commentary') yap.
-2. Ağ yöneticisi için somut bir iyileştirme veya doğrulama önerisi ('recommendation') sun.
-3. KESİNLİKLE ZAFİYET SEVERITY SKORUNU DEĞİŞTİRME.
+STRICT RULES:
+1. Provide a concise 2-3 sentence professional analyst assessment ('commentary') regarding enterprise network security, Shadow IT, and segmentation anomaly risks for this unmapped traffic.
+2. Provide a concrete remediation or verification recommendation ('recommendation') for the network administrator.
+3. NEVER ALTER THE VULNERABILITY SEVERITY SCORE.
 
-Yalnızca aşağıdaki JSON formatında yanıt üret:
+Respond strictly in the following JSON format:
 {{
   "commentary": "...",
   "recommendation": "..."
@@ -3331,21 +3420,21 @@ Yalnızca aşağıdaki JSON formatında yanıt üret:
             return {
                 "commentary": parsed.get("commentary", "").strip(),
                 "recommendation": parsed.get("recommendation", "").strip(),
-                "source": f"Yapay Zeka ({self.model})",
+                "source": f"Artificial Intelligence ({self.model})",
                 "analyzed_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
                 "is_ai": True
             }
 
 def generate_ai_uncertain_finding_note(finding: dict) -> dict:
-    """Yalnızca 'BELİRSİZ: Analist İncelemesi Gerektirir' durumundaki bulgular için AI analist notu üretir."""
-    target = finding.get("target") or f"{finding.get('host', 'Bilinmeyen')}:{finding.get('port', '')}"
-    src_ip = finding.get("host") or finding.get("resolved_ip") or "Bilinmeyen IP"
+    """Generates an AI analyst note exclusively for findings in 'UNCERTAIN: Requires Analyst Review' state."""
+    target = finding.get("target") or f"{finding.get('host', 'Unknown')}:{finding.get('port', '')}"
+    src_ip = finding.get("host") or finding.get("resolved_ip") or "Unknown IP"
     port = finding.get("port", "-")
     dpi_sig = finding.get("dpi_signature", "")
     proto = finding.get("protocol") or finding.get("tls_version") or "TCP"
     cipher = finding.get("cipher_name", "")
 
-    # Eğer AI entegrasyonu aktifse Gemini API çağrısı yap
+    # If AI integration is enabled, call the Gemini API
     if LLM_CONFIG.get("enabled") and LLM_CONFIG.get("api_key"):
         try:
             prov = get_llm_provider()
@@ -3358,57 +3447,57 @@ def generate_ai_uncertain_finding_note(finding: dict) -> dict:
                 if res and res.get("commentary"):
                     return res
         except Exception as ex:
-            sys.stderr.write(f"AI analist yorumlama hatası ({ex}), yerel şablona dönülüyor.\n")
+            sys.stderr.write(f"AI analyst interpretation error ({ex}), falling back to local template.\n")
 
-    # Deterministik Uzman Analist Kural Şablonu (Fallback)
-    if "UYUŞMAZLIK" in str(dpi_sig) or "Uyuşmazlık" in str(finding.get("classification_label", "")):
+    # Deterministic Expert Analyst Rule Template (Fallback)
+    if "MISMATCH" in str(dpi_sig) or "Mismatch" in str(finding.get("classification_label", "")):
         commentary = (
-            f"Hedef {target} üzerinde port {port} için beklenen servis ile dönen paket içeriği uyuşmamaktadır ({dpi_sig}). "
-            f"Standart dışı port kullanımı, izinsiz bir kurumsal servis veya gizli bir tünel (arka kapı) riski bulunmaktadır."
+            f"On target {target}, the expected service for port {port} does not match the returned packet payload ({dpi_sig}). "
+            f"There is a risk of non-standard port usage, an unauthorized enterprise service, or a covert tunnel (backdoor)."
         )
         recommendation = (
-            f"Ağ analisti tarafından {target} üzerindeki paket trafiği Wireshark / tcpdump ile incelenmeli, "
-            f"servisin kurumsal yetkilendirmesi teyit edilmelidir."
+            f"A network analyst should inspect packet traffic on {target} using Wireshark / tcpdump "
+            f"and verify enterprise authorization of the service."
         )
-    elif "Tanımsız Ağ Segmenti" in str(finding.get("classification_label", "")) or finding.get("network_cidr") == "Topoloji Haritası Dışı":
+    elif "Unmapped" in str(finding.get("classification_label", "")) or finding.get("network_cidr") == "Out of Topology Map":
         commentary = (
-            f"Kaynak IP ({src_ip}), kurumsal ağ topolojisi haritasında kayıtlı hiçbir CIDR segmentine ait değildir. "
-            f"{proto} ({cipher}) trafiğinin ağa izinsiz bağlanan gölge BT (Shadow IT) varlığından kaynaklanma riski bulunmaktadır."
+            f"Source IP ({src_ip}) does not belong to any CIDR segment registered in the enterprise network topology map. "
+            f"There is a risk that the {proto} ({cipher}) traffic originates from an unauthorized Shadow IT asset connected to the network."
         )
         recommendation = (
-            f"Ağ anahtarı (switch) ve güvenlik duvarı tablolarından {src_ip} MAC adresi tespit edilmeli, "
-            f"meşru bir ağ ise Ağ Topolojisi ayarlarına yeni CIDR bloğu olarak tanımlanmalı; yetkisiz ise port izole edilmelidir."
+            f"Identify the MAC address of {src_ip} via switch and firewall tables; "
+            f"if legitimate, register it as a new CIDR block in Network Topology settings; if unauthorized, isolate the port."
         )
     else:
         commentary = (
-            f"Hedefte ({target}) açık port {port} tespit edilmiş ancak yanıt kurumsal DPI imza veritabanındaki protokolle doğrulanamamıştır. "
-            f"Bu trafik şifresiz aktarım, tescilli IoT/SCADA protokolü veya özel şifrelenmiş bir ikili akış olabilir."
+            f"Open port {port} was detected on target ({target}), but the response could not be verified against any protocol in the enterprise DPI signature database. "
+            f"This traffic may represent plaintext transmission, a proprietary IoT/SCADA protocol, or a custom encrypted binary stream."
         )
         recommendation = (
-            f"Wireshark ile {target} pcap analizi yapılmalı, tescilli protokolün şifreleme ve PQC migrasyon durumu doğrulanmalıdır."
+            f"Perform a Wireshark pcap analysis on {target} and verify the encryption and PQC migration status of the proprietary protocol."
         )
 
     return {
         "commentary": commentary,
         "recommendation": recommendation,
-        "source": "Deterministik Analiz Motoru (Yerel)",
+        "source": "Deterministic Analysis Engine (Local)",
         "analyzed_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
         "is_ai": False,
-        "status": "BELİRSİZ: Analist İncelemesi Gerektirir"
+        "status": "UNCERTAIN: Requires Analyst Review"
     }
 
 def interpret_unmapped_packet_helper(packet_data: dict) -> dict:
     return generate_ai_uncertain_finding_note(packet_data)
 
 class DeterministicTemplateBriefingGenerator:
-    """LLM kapalıyken veya bağlantı kesildiğinde deterministik kurallara dayalı kurumsal rapor üretir."""
+    """Generates a rule-based enterprise report when the LLM is disabled or unavailable."""
     @staticmethod
     def generate(d: dict) -> dict:
-        target = d.get("target", "Bilinmeyen Hedef")
+        target = d.get("target", "Unknown Target")
         port = d.get("port", "-")
-        proto = d.get("protocol", "Bilinmiyor")
-        cipher = d.get("cipher_suite", "Bilinmiyor")
-        kex = d.get("key_exchange", "Bilinmiyor")
+        proto = d.get("protocol", "Unknown")
+        cipher = d.get("cipher_suite", "Unknown")
+        kex = d.get("key_exchange", "Unknown")
         pubkey = d.get("public_key", "-")
         sev = (d.get("deterministic_severity") or "MEDIUM").upper()
         classification = d.get("deterministic_classification", "")
@@ -3416,45 +3505,45 @@ class DeterministicTemplateBriefingGenerator:
         is_operational = d.get("is_operational", False)
 
         if is_operational:
-            exec_sum = f"Hedef varlık ({target}:{port}), operasyonel altyapı servisi olarak doğrulanmıştır. Kullanıcı anahtarı veya asimetrik oturum verisi barındırmadığı için kuantum HNDL (Harvest Now, Decrypt Later) risk maruziyeti ihmal edilebilir seviyededir."
-            tech_ana = f"RFC 1035 başlık belirteçleri doğrulanmış, taşıma katmanında {proto} protokolü ve {cipher} şifreleme paketi teyit edilmiştir. Paket imzası deterministik DPI motoru tarafından geçerlenmiştir."
-            threat = "Bu servis oturum anahtarı müzakeresi yapmadığından Shor algoritmasına doğrudan maruz kalmamaktadır. Grover algoritmasına karşı ise simetrik koruma mekanizmaları geçerlidir."
+            exec_sum = f"Target asset ({target}:{port}) has been verified as an operational infrastructure service. Because it does not carry user keys or asymmetric session data, its quantum HNDL (Harvest Now, Decrypt Later) risk exposure is negligible."
+            tech_ana = f"RFC 1035 header markers were verified, and the transport layer protocol {proto} with cipher suite {cipher} was confirmed. The packet signature was validated by the deterministic DPI engine."
+            threat = "Since this service does not negotiate session keys, it is not directly exposed to Shor's algorithm. Against Grover's algorithm, symmetric protection mechanisms apply."
             roadmap = [
-                "Altyapı servisi erişim kontrol listelerini (ACL) inceleyin ve yalnızca yetkili segmentlerden erişime izin verin.",
-                "DNS over HTTPS (DoH) veya DNSSEC gibi modern doğrulama mekanizmalarını değerlendirin.",
-                "Periyodik PQC envanter taramalarında operasyonel servis durumunu izleyin."
+                "Review infrastructure service Access Control Lists (ACLs) and allow access only from authorized segments.",
+                "Evaluate modern validation mechanisms such as DNS over HTTPS (DoH) or DNSSEC.",
+                "Monitor the operational service status during periodic PQC inventory scans."
             ]
         elif classification in ("PQC_COMPLIANT", "TRANSITIONAL_HYBRID") or "MLKEM" in kex:
-            exec_sum = f"Hedef varlık ({target}:{port}), NIST FIPS 203 uyumlu hibrit post-kuantum anahtar değişimi ({kex}) ile korunmaktadır. Deterministik motor tarafından 'GÜVENLİ / UYUMLU' olarak değerlendirilmiştir."
-            tech_ana = f"Taşıma katmanında modern {proto} ve {cipher} paketi aktiftir. Asimetrik anahtar takası klasik X25519 ile ML-KEM-768 birleşiminden oluşan hibrit mimariyle sağlanmaktadır."
-            threat = "Şifreli oturum trafiği bugünden kaydedilse dahi (HNDL tehdit modeli), gelecekteki bir CRQC (Kriptografik Olarak Anlamlı Kuantum Bilgisayar) ML-KEM-768 kafes şifrelemesini kıramaz."
+            exec_sum = f"Target asset ({target}:{port}) is protected by NIST FIPS 203-compliant hybrid post-quantum key exchange ({kex}). It has been assessed as 'SAFE / COMPLIANT' by the deterministic engine."
+            tech_ana = f"Modern {proto} and {cipher} are active at the transport layer. Asymmetric key exchange is provided by a hybrid architecture combining classical X25519 with ML-KEM-768."
+            threat = "Even if encrypted session traffic is recorded today (HNDL threat model), a future CRQC (Cryptographically Relevant Quantum Computer) cannot break ML-KEM-768 lattice encryption."
             roadmap = [
-                "Mevcut X25519MLKEM768 hibrit yapılandırmasını kurumsal güvenlik politikalarında standart olarak koruyun.",
-                "Sertifika imza zincirinde NIST FIPS 204 (ML-DSA) saf PQC sertifika desteğine kademeli geçişi planlayın.",
-                "KMS/HSM anahtar rotasyon döngülerini periyodik olarak işletin."
+                "Maintain the current X25519MLKEM768 hybrid configuration as the standard in enterprise security policies.",
+                "Plan a phased transition to pure PQC certificates with NIST FIPS 204 (ML-DSA) across the certificate signature chain.",
+                "Run KMS/HSM key rotation cycles on a regular schedule."
             ]
         elif sev in ("CRITICAL", "IMMEDIATE"):
-            exec_sum = f"Hedef varlık ({target}:{port}), klasik Shor algoritmasına karşı zayıf olan asimetrik anahtar değişimi ({kex}) kullanmaktadır. Tespit edilen durum deterministik kurallara göre {sev} ciddiyet seviyesindedir ve derhal iyileştirme gerektirir."
-            tech_ana = f"Oturumda {proto} ve {cipher} müzakere edilmiştir. Açık anahtar ({pubkey}), klasik RSA veya eliptik eğri ayrık logaritma temelli olup kuantum saldırılarına karşı kırılgandır."
-            threat = "HNDL (Harvest Now, Decrypt Later) Tehdidi: Aktörlerin kaydettiği şifreli trafik, gelecekte kuantum bilgisayarlar (CRQC) geliştirildiğinde Shor algoritması ile geriye dönük olarak çözülecektir."
+            exec_sum = f"Target asset ({target}:{port}) uses classical asymmetric key exchange ({kex}) vulnerable to Shor's algorithm. The detected state is rated {sev} severity under deterministic rules and requires immediate remediation."
+            tech_ana = f"{proto} and {cipher} were negotiated for the session. The public key ({pubkey}) relies on classical RSA or elliptic curve discrete logarithms and is vulnerable to quantum attacks."
+            threat = "HNDL (Harvest Now, Decrypt Later) Threat: Encrypted traffic captured by threat actors today will be retroactively decrypted using Shor's algorithm once Cryptographically Relevant Quantum Computers (CRQCs) become available."
             roadmap = [
-                "Öncelikli olarak sunucuda TLS 1.3 zorunlu kılınmalı ve TLS 1.0/1.1/1.2 desteği sonlandırılmalıdır.",
-                "NIST FIPS 203 ML-KEM tabanlı hibrit anahtar değişim paketleri (X25519MLKEM768) etkinleştirilmelidir.",
-                "Kuantum risk maruziyeti olan varlık PQC geçiş envanterinde en yüksek öncelik seviyesine alınmalıdır."
+                "Prioritize enforcing TLS 1.3 on the server and deprecating TLS 1.0/1.1/1.2 support.",
+                "Enable NIST FIPS 203 ML-KEM hybrid key exchange suites (X25519MLKEM768).",
+                "Place this quantum-exposed asset at the highest priority tier in the PQC migration inventory."
             ]
         else:
-            exec_sum = f"Hedef varlık ({target}:{port}), kısmi şifreleme güvencesi sunmakla birlikte tam post-kuantum dayanıklılığı sağlamamaktadır. Deterministik ciddiyet seviyesi: {sev}."
-            tech_ana = f"{proto} üzerinde {cipher} aktif durumdadır. Anahtar takası ({kex}) klasik algoritmalarla yürütülmektedir."
-            threat = "Uzun ömürlü ve gizli veriler için HNDL tehdidi devam etmektedir. Kriptografik anahtarların kuantum bilgisayarlar karşısındaki ömrü sınırlıdır."
+            exec_sum = f"Target asset ({target}:{port}) provides partial cryptographic assurance but does not yet achieve full post-quantum resilience. Deterministic severity level: {sev}."
+            tech_ana = f"{cipher} is active over {proto}. Key exchange ({kex}) is conducted using classical algorithms."
+            threat = "The HNDL threat persists for long-lived confidential data. The cryptographic lifetime of classical keys against quantum computers is limited."
             roadmap = [
-                "Protokol parametrelerini modern TLS 1.3 standartlarına yükseltin.",
-                "Simetrik şifrelemede Grover güvenliği için AES-256-GCM kullanımını garanti altına alın.",
-                "PQC hibrit anahtar değişimi göç takvimini başlatın."
+                "Upgrade protocol parameters to modern TLS 1.3 standards.",
+                "Ensure AES-256-GCM usage for Grover security in symmetric encryption.",
+                "Initiate the PQC hybrid key exchange migration schedule."
             ]
 
         if fallback:
-            tech_ana += " [UYARI: TLS 1.2 sürümüne geri düşme (fallback) açıklığı tespit edilmiştir.]"
-            roadmap.insert(0, "TLS 1.2 fallback mekanizmasını kapatarak istemcileri doğrudan TLS 1.3'e zorlayın.")
+            tech_ana += " [WARNING: TLS 1.2 protocol downgrade (fallback) vulnerability detected.]"
+            roadmap.insert(0, "Disable TLS 1.2 fallback to enforce TLS 1.3 directly for all clients.")
 
         return {
             "executive_summary": exec_sum,
@@ -3490,8 +3579,8 @@ def generate_traceability_record(deterministic_input: dict, provider_name: str, 
         "raw_sha256": raw_sha256,
         "raw_fingerprint": f"SHA256:{raw_sha256[:16]}...",
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-        "provider": provider_name if is_llm else "Yerel Deterministik Motor",
-        "model": model_name if is_llm else "Kural Şablonu",
+        "provider": provider_name if is_llm else "Local Deterministic Engine",
+        "model": model_name if is_llm else "Rule Template",
         "temperature": temperature if is_llm else 0.0,
         "is_llm_generated": is_llm,
         "fallback_note": fallback_note,
@@ -3499,384 +3588,384 @@ def generate_traceability_record(deterministic_input: dict, provider_name: str, 
     }
 
 # ---------------------------------------------------------------------------
-# NIST FIPS Post-Kuantum Kural Kataloğu
+# NIST FIPS Post-Quantum Rule Catalog
 # ---------------------------------------------------------------------------
 PQC_RULES = [
     {
         "id": "RULE-PQC-001",
-        "category": "Kuantum Kırılgan (Asimetrik / HNDL)",
+        "category": "Quantum Vulnerable (Asymmetric / HNDL)",
         "algorithm": "RSA (1024, 2048, 3072, 4096 bit)",
-        "quantum_threat": "Shor Algoritması ile polinom zamanda asal çarpanlara ayırma",
+        "quantum_threat": "Integer factorization in polynomial time via Shor's Algorithm",
         "nist_standard": "NIST FIPS 203 (ML-KEM) / FIPS 204 (ML-DSA)",
-        "hndl_verdict": "KRİTİK - Şifreli oturumlar kaydedilirse gelecekte CRQC ile toptan çözülür.",
+        "hndl_verdict": "CRITICAL - Recorded encrypted sessions will be decrypted en masse by a future CRQC.",
         "severity": "CRITICAL"
     },
     {
         "id": "RULE-PQC-002",
-        "category": "Kuantum Kırılgan (Eliptik Eğri / ECC)",
+        "category": "Quantum Vulnerable (Elliptic Curve / ECC)",
         "algorithm": "ECC (NIST P-256/384/521, secp256r1, X25519/Ed25519)",
-        "quantum_threat": "Shor Algoritması ile Eliptik Eğri Ayrık Logaritma Problemi (ECDLP) çözümü",
+        "quantum_threat": "Elliptic Curve Discrete Logarithm Problem (ECDLP) solved via Shor's Algorithm",
         "nist_standard": "NIST FIPS 204 (ML-DSA) / FIPS 203 (ML-KEM)",
-        "hndl_verdict": "KRİTİK - Kısa anahtar boyutu Shor için daha az mantıksal kübit gerektirir.",
+        "hndl_verdict": "CRITICAL - Smaller key sizes require fewer logical qubits for Shor's algorithm.",
         "severity": "CRITICAL"
     },
     {
         "id": "RULE-PQC-003",
-        "category": "Güvensiz Klasik Protokol / Algoritma",
+        "category": "Insecure Classical Protocol / Algorithm",
         "algorithm": "SHA-1, MD5, 3DES, RC4, DES, SSLv3, TLS 1.0, TLS 1.1",
-        "quantum_threat": "Klasik diferansiyel/çarpışma analiziyle güvensizliği kanıtlanmış (Kuantuma dahi gerek yok)",
-        "nist_standard": "NIST SP 800-131A Rev. 2 / SP 800-52 Rev. 2 (Yasaklandı)",
-        "hndl_verdict": "ACİL - Bugün klasik bilgisayarlarla dahi deşifre edilebilir.",
+        "quantum_threat": "Proven insecure by classical differential/collision cryptanalysis (no quantum computer required)",
+        "nist_standard": "NIST SP 800-131A Rev. 2 / SP 800-52 Rev. 2 (Disallowed)",
+        "hndl_verdict": "IMMEDIATE - Can be decrypted today even with classical computers.",
         "severity": "IMMEDIATE"
     },
     {
         "id": "RULE-PQC-004",
-        "category": "Kuantum Dirençli (Simetrik)",
+        "category": "Quantum Resistant (Symmetric)",
         "algorithm": "AES-256-GCM, ChaCha20-Poly1305, SHA-384, SHA-512",
-        "quantum_threat": "Grover Algoritması anahtar uzayını karekök oranında (2^256 -> 2^128) zayıflatır",
+        "quantum_threat": "Grover's Algorithm reduces the key search space by square root (2^256 -> 2^128)",
         "nist_standard": "NIST SP 800-175B Rev. 1 (FIPS 197)",
-        "hndl_verdict": "GÜVENLİ - Kalan 128-bit güvenlik kaba kuvvet saldırılarına tamamen kapalıdır.",
+        "hndl_verdict": "SAFE - Remaining 128-bit effective security is fully resistant to brute-force attacks.",
         "severity": "SAFE"
     },
     {
         "id": "RULE-PQC-005",
-        "category": "NIST Post-Kuantum Standartları",
-        "algorithm": "FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), Hibrit X25519MLKEM768",
-        "quantum_threat": "Kafes (Lattice) tabanlı matematik; Shor ve Grover algoritmalarına karşı bağışık",
-        "nist_standard": "NIST FIPS 203/204/205 Resmi Nihai Standartları (Ağustos 2024)",
-        "hndl_verdict": "GÜVENLİ - Post-Quantum Hazır (HNDL Tehdidine Karşı Korumalı)",
+        "category": "NIST Post-Quantum Standards",
+        "algorithm": "FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), Hybrid X25519MLKEM768",
+        "quantum_threat": "Lattice-based mathematics; immune to Shor's and Grover's algorithms",
+        "nist_standard": "NIST FIPS 203/204/205 Official Final Standards (August 2024)",
+        "hndl_verdict": "SAFE - Post-Quantum Ready (Protected Against HNDL Threat)",
         "severity": "COMPLIANT"
     }
 ]
 
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
-# Kurumsal Servis-Port Bilgi Bankası (Hızlı İlk Tahmin Katmanı)
+# Enterprise Service-Port Knowledge Base (Fast Initial Prediction Layer)
 # ---------------------------------------------------------------------------
 ENTERPRISE_SERVICES = {
     53: {
         "name": "DNS (Domain Name System)",
-        "category": "Ağ Çekirdek Altyapısı",
+        "category": "Core Network Infrastructure",
         "protocol": "DNS (RFC 1035)",
         "default_severity": "LOW",
-        "severity_label": "DÜŞÜK (Altyapı)",
+        "severity_label": "LOW (Infrastructure)",
         "is_operational": True,
         "default_risk": 15.0,
-        "quantum_threat": "Standart DNS sorguları kullanıcı verisi veya asimetrik anahtar değişimi barındırmaz; Harvest Now, Decrypt Later (HNDL) tehdidi bulunmaz.",
-        "nist_rec": "DNS operasyonel altyapı trafiği normal kabul edilir. Kritik bütünlük ve gizlilik için DNSSEC veya DoT/DoH Post-Kuantum hibrit KEX (FIPS 203) önerilir."
+        "quantum_threat": "Standard DNS queries carry no user payload encryption or asymmetric key exchange; there is no Harvest Now, Decrypt Later (HNDL) threat.",
+        "nist_rec": "DNS operational infrastructure traffic is considered normal. For critical integrity and privacy, DNSSEC or DoT/DoH with Post-Quantum hybrid KEX (FIPS 203) is recommended."
     },
     123: {
         "name": "NTP (Network Time Protocol)",
-        "category": "Zaman Eşitleme Altyapısı",
+        "category": "Time Synchronization Infrastructure",
         "protocol": "NTP (RFC 5905)",
         "default_severity": "LOW",
-        "severity_label": "DÜŞÜK (Altyapı)",
+        "severity_label": "LOW (Infrastructure)",
         "is_operational": True,
         "default_risk": 10.0,
-        "quantum_threat": "Zaman sunucusu eşitlemesi; şifreli kullanıcı verisi veya asimetrik anahtar değişimi içermez.",
-        "nist_rec": "Ağ zaman protokolü güvenliği için NTS (Network Time Security) TLS 1.3 / PQC yapılandırması değerlendirilebilir."
+        "quantum_threat": "Time server synchronization; does not contain encrypted user data or asymmetric key exchange.",
+        "nist_rec": "NTS (Network Time Security) over TLS 1.3 / PQC can be evaluated for securing network time synchronization."
     },
     88: {
         "name": "Kerberos KDC (Authentication Service)",
-        "category": "Kurumsal Kimlik Doğrulama",
+        "category": "Enterprise Authentication",
         "protocol": "Kerberos v5 (RFC 4120)",
         "default_severity": "HIGH",
-        "severity_label": "YÜKSEK (Kritik Kimlik)",
+        "severity_label": "HIGH (Critical Identity)",
         "is_operational": False,
         "default_risk": 85.0,
-        "quantum_threat": "Kerberos bilet takası simetrik ve asimetrik (PKINIT) şifreleme kullanır. PKINIT kullanan ortamlar Shor algoritmasına karşı savunmasızdır.",
-        "nist_rec": "Active Directory PKINIT sertifika yetkilisini NIST FIPS 204 (ML-DSA) ve FIPS 203 (ML-KEM) hibrit standartlarına yükseltin; AES-256 Kerberos biletlerini zorunlu kılın."
+        "quantum_threat": "Kerberos ticket exchange uses symmetric and asymmetric (PKINIT) cryptography. Environments using PKINIT are vulnerable to Shor's algorithm.",
+        "nist_rec": "Upgrade the Active Directory PKINIT Certificate Authority to NIST FIPS 204 (ML-DSA) and FIPS 203 (ML-KEM) hybrid standards; enforce AES-256 Kerberos tickets."
     },
     389: {
         "name": "LDAP (Lightweight Directory Access Protocol)",
-        "category": "Kurumsal Dizin Servisi",
+        "category": "Enterprise Directory Service",
         "protocol": "LDAP (RFC 4511)",
         "default_severity": "IMMEDIATE",
-        "severity_label": "ACİL (Şifresiz Dizin)",
+        "severity_label": "IMMEDIATE (Unencrypted Directory)",
         "is_operational": False,
         "default_risk": 98.0,
-        "quantum_threat": "LDAP trafiği şifresiz düz metin aktarılır. Kullanıcı parolaları (Simple Bind) ve NTLM kimlik doğrulama paketleri ağda açıkça okunabilir.",
-        "nist_rec": "Acilen LDAPS (Port 636) veya STARTTLS zorunlu kılınmalı, şifresiz LDAP (Port 389) devre dışı bırakılmalıdır."
+        "quantum_threat": "LDAP traffic is transmitted in unencrypted cleartext. User passwords (Simple Bind) and NTLM authentication packets can be read directly on the network.",
+        "nist_rec": "Immediately enforce LDAPS (Port 636) or STARTTLS and disable unencrypted LDAP (Port 389)."
     },
     636: {
         "name": "LDAPS (LDAP over TLS/SSL)",
-        "category": "Kurumsal Güvenli Dizin",
+        "category": "Enterprise Secure Directory",
         "protocol": "LDAP over TLS",
         "default_severity": "CRITICAL",
-        "severity_label": "KRİTİK (Kuantum Kırılgan TLS)",
+        "severity_label": "CRITICAL (Quantum-Vulnerable TLS)",
         "is_operational": False,
         "default_risk": 82.0,
-        "quantum_threat": "LDAPS oturumları TLS ile şifrelenir ancak standart RSA/ECDSA sertifikaları ve ECDHE anahtar takası Shor algoritması karşısında kırılabilirdir (HNDL).",
-        "nist_rec": "Dizin servisinin TLS katmanını TLS 1.3 ve NIST FIPS 203 (X25519MLKEM768) hibrit KEX seviyesine geçirin."
+        "quantum_threat": "LDAPS sessions are encrypted with TLS, but standard RSA/ECDSA certificates and ECDHE key exchange are breakable by Shor's algorithm (HNDL).",
+        "nist_rec": "Upgrade the directory service TLS layer to TLS 1.3 and NIST FIPS 203 (X25519MLKEM768) hybrid KEX."
     },
     445: {
         "name": "SMB / CIFS (Active Directory File Sharing & RPC)",
-        "category": "Kurumsal Dosya Paylaşımı & IPC",
+        "category": "Enterprise File Sharing & IPC",
         "protocol": "SMB 2.x / 3.x",
         "default_severity": "HIGH",
-        "severity_label": "YÜKSEK (Kurumsal Paylaşım)",
+        "severity_label": "HIGH (Enterprise File Share)",
         "is_operational": False,
         "default_risk": 88.0,
-        "quantum_threat": "SMBv2/v3 protokolleri NTLMv2 veya Kerberos ile kimlik doğrular. İmzalanmamış veya şifrelenmemiş oturumlar dinleme ve HNDL riskine açıktır.",
-        "nist_rec": "SMB 3.1.1 AES-256-GCM şifrelemesini zorunlu kılın (SMB Encryption required), SMBv1 protokolünü tamamen kaldırın."
+        "quantum_threat": "SMBv2/v3 protocols authenticate via NTLMv2 or Kerberos. Unsigned or unencrypted sessions are exposed to eavesdropping and HNDL risk.",
+        "nist_rec": "Enforce SMB 3.1.1 AES-256-GCM encryption (SMB Encryption required) and completely remove SMBv1."
     },
     139: {
         "name": "NetBIOS-SSN (NetBIOS Session Service)",
-        "category": "Eski Dosya Paylaşım Protokolü",
+        "category": "Legacy File Sharing Protocol",
         "protocol": "NetBIOS over TCP",
         "default_severity": "IMMEDIATE",
-        "severity_label": "ACİL (Eski Miras Protokol)",
+        "severity_label": "IMMEDIATE (Legacy Protocol)",
         "is_operational": False,
         "default_risk": 95.0,
-        "quantum_threat": "Güvensiz miras NetBIOS protokolü; şifreleme ve modern kimlik doğrulama mekanizmalarından yoksundur.",
-        "nist_rec": "NetBIOS over TCP/IP özelliğini ağ bağdaştırıcısından tamamen kapatın; yalnızca SMB 3.1.1 kullanın."
+        "quantum_threat": "Insecure legacy NetBIOS protocol; lacks encryption and modern authentication mechanisms.",
+        "nist_rec": "Completely disable NetBIOS over TCP/IP on the network adapter; use SMB 3.1.1 exclusively."
     },
     3389: {
         "name": "RDP (Microsoft Remote Desktop)",
-        "category": "Uzak Masaüstü Erişimi",
+        "category": "Remote Desktop Access",
         "protocol": "MS-RDP / CredSSP",
         "default_severity": "HIGH",
-        "severity_label": "YÜKSEK (Yönetimsel Erişim)",
+        "severity_label": "HIGH (Administrative Access)",
         "is_operational": False,
         "default_risk": 85.0,
-        "quantum_threat": "RDP CredSSP ve TLS el sıkışması klasik RSA/ECC anahtar takası kullanır. Shor algoritması ile kaydedilen uzak masaüstü oturumları gelecekte tamamen çözülebilir.",
-        "nist_rec": "RDP trafiğini TLS 1.3 ve Network Level Authentication (NLA) ile sınırlandırın; PQC tünelleme veya VPN arkasına alın."
+        "quantum_threat": "RDP CredSSP and TLS handshakes use classical RSA/ECC key exchange. Recorded remote desktop sessions can be fully decrypted in the future via Shor's algorithm.",
+        "nist_rec": "Restrict RDP traffic with TLS 1.3 and Network Level Authentication (NLA); place behind a PQC tunnel or VPN."
     },
     1433: {
         "name": "Microsoft SQL Server (TDS)",
-        "category": "Kurumsal Veritabanı",
+        "category": "Enterprise Database",
         "protocol": "MS-TDS 7.x/8.0",
         "default_severity": "HIGH",
-        "severity_label": "YÜKSEK (Veritabanı)",
+        "severity_label": "HIGH (Database)",
         "is_operational": False,
         "default_risk": 82.0,
-        "quantum_threat": "TDS protokolü el sıkışması 'Force Encryption' açık değilse düz metin veya kendinden imzalı zayıf RSA sertifikasıyla çalışır.",
-        "nist_rec": "TDS 8.0 (Strict TLS 1.3 zorunlu şifreleme) yapılandırmasına geçin; PQC sertifikaları tanımlayın."
+        "quantum_threat": "Unless 'Force Encryption' is enabled, TDS protocol handshakes operate in plaintext or with weak self-signed RSA certificates.",
+        "nist_rec": "Migrate to TDS 8.0 (Strict TLS 1.3 mandatory encryption) configuration and deploy PQC certificates."
     },
     3306: {
         "name": "MySQL / MariaDB",
-        "category": "Kurumsal Veritabanı",
+        "category": "Enterprise Database",
         "protocol": "MySQL Native Protocol",
         "default_severity": "HIGH",
-        "severity_label": "YÜKSEK (Veritabanı)",
+        "severity_label": "HIGH (Database)",
         "is_operational": False,
         "default_risk": 80.0,
-        "quantum_threat": "MySQL yerel protokolü açık metin veya klasik TLS kullanır. Asimetrik RSA el sıkışması kuantum HNDL saldırılarına açıktır.",
-        "nist_rec": "MySQL için TLS 1.3 zorunlu kılın ('require_secure_transport=ON') ve PQC uyumlu şifreleme süitleri uygulayın."
+        "quantum_threat": "The MySQL native protocol uses plaintext or classical TLS. Asymmetric RSA handshakes are exposed to quantum HNDL attacks.",
+        "nist_rec": "Enforce TLS 1.3 for MySQL ('require_secure_transport=ON') and deploy PQC-compatible cipher suites."
     },
     5432: {
         "name": "PostgreSQL",
-        "category": "Kurumsal Veritabanı",
+        "category": "Enterprise Database",
         "protocol": "PostgreSQL Wire Protocol",
         "default_severity": "HIGH",
-        "severity_label": "YÜKSEK (Veritabanı)",
+        "severity_label": "HIGH (Database)",
         "is_operational": False,
         "default_risk": 80.0,
-        "quantum_threat": "PostgreSQL istemci bağlantıları SSLRequest ile müzakere edilir; SSL kapalıysa veriler açık düz metindir.",
-        "nist_rec": "pg_hba.conf dosyasında 'hostssl' zorunlu kılın ve TLS 1.3 sertifikaları tanımlayın."
+        "quantum_threat": "PostgreSQL client connections negotiate via SSLRequest; when SSL is disabled, data is transmitted in cleartext.",
+        "nist_rec": "Enforce 'hostssl' in pg_hba.conf and configure TLS 1.3 certificates."
     },
     6379: {
         "name": "Redis (In-Memory Key-Value Store)",
-        "category": "Önbellek & Veri Deposu",
+        "category": "Cache & Data Store",
         "protocol": "Redis RESP",
         "default_severity": "HIGH",
-        "severity_label": "YÜKSEK (Önbellek)",
+        "severity_label": "HIGH (Cache)",
         "is_operational": False,
         "default_risk": 85.0,
-        "quantum_threat": "Redis varsayılan olarak şifresiz RESP metin protokolü çalıştırır. Bellek içi veriler ve tokenlar ağ dinlemelerine tamamen açıktır.",
-        "nist_rec": "Redis 6+ TLS desteğini aktif edin ve TLS 1.3 tüneli ile şifreleyin."
+        "quantum_threat": "Redis runs unencrypted RESP plaintext protocol by default. In-memory data and tokens are fully exposed to network eavesdropping.",
+        "nist_rec": "Enable Redis 6+ TLS support and encrypt traffic using a TLS 1.3 tunnel."
     },
     25: {
         "name": "SMTP (Simple Mail Transfer Protocol)",
-        "category": "E-Posta Aktarım Altyapısı",
+        "category": "Email Transport Infrastructure",
         "protocol": "SMTP (RFC 5321)",
         "default_severity": "MEDIUM",
-        "severity_label": "ORTA (E-Posta Trafiği)",
+        "severity_label": "MEDIUM (Email Traffic)",
         "is_operational": False,
         "default_risk": 70.0,
-        "quantum_threat": "Sunucular arası SMTP STARTTLS fırsatçı şifreleme kullanır; düşürme (downgrade) saldırılarına açıktır.",
-        "nist_rec": "MTA-STS ve DANE (DNSSEC + TLSA) yapılandırarak TLS 1.3 zorunlu kılın."
+        "quantum_threat": "Server-to-server SMTP STARTTLS relies on opportunistic encryption and is susceptible to downgrade attacks.",
+        "nist_rec": "Configure MTA-STS and DANE (DNSSEC + TLSA) to enforce TLS 1.3."
     },
     587: {
         "name": "SMTP Submission (Mail Client Submission)",
-        "category": "E-Posta Gönderim",
+        "category": "Email Submission",
         "protocol": "SMTP Submission (RFC 6409)",
         "default_severity": "HIGH",
-        "severity_label": "YÜKSEK (E-Posta Gönderim)",
+        "severity_label": "HIGH (Email Submission)",
         "is_operational": False,
         "default_risk": 78.0,
-        "quantum_threat": "Kullanıcı adı ve şifre ile e-posta gönderimi; STARTTLS klasik RSA/ECDSA sertifikalarıyla HNDL tehdidi barındırır.",
-        "nist_rec": "TLS 1.3 zorunlu kılın ve PQC anahtar takası uygulayın."
+        "quantum_threat": "Authenticated mail submission with username and password; STARTTLS with classical RSA/ECDSA certificates carries HNDL risk.",
+        "nist_rec": "Enforce TLS 1.3 and implement PQC key exchange."
     },
     465: {
         "name": "SMTPS (Implicit TLS SMTP)",
-        "category": "Güvenli E-Posta Gönderim",
+        "category": "Secure Email Submission",
         "protocol": "SMTPS",
         "default_severity": "HIGH",
-        "severity_label": "YÜKSEK (Güvenli E-Posta)",
+        "severity_label": "HIGH (Secure Email)",
         "is_operational": False,
         "default_risk": 75.0,
-        "quantum_threat": "Doğrudan TLS ile şifrelenir; klasik RSA/ECC sertifikaları Shor algoritmasına karşı savunmasızdır.",
-        "nist_rec": "TLS 1.3 ve NIST FIPS 203 hibrit KEX uygulayın."
+        "quantum_threat": "Encrypted directly over TLS; classical RSA/ECC certificates remain vulnerable to Shor's algorithm.",
+        "nist_rec": "Implement TLS 1.3 and NIST FIPS 203 hybrid KEX."
     },
     143: {
         "name": "IMAP (Internet Message Access Protocol)",
-        "category": "E-Posta Erişim",
+        "category": "Email Access",
         "protocol": "IMAP4rev1 (RFC 3501)",
         "default_severity": "IMMEDIATE",
-        "severity_label": "ACİL (Şifresiz E-Posta)",
+        "severity_label": "IMMEDIATE (Unencrypted Email)",
         "is_operational": False,
         "default_risk": 95.0,
-        "quantum_threat": "Şifresiz IMAP bağlantısı üzerinden kullanıcı parolaları ve e-posta içerikleri ağda düz metin akar.",
-        "nist_rec": "Şifresiz IMAP (Port 143) kapatılmalı; yalnızca IMAPS (Port 993) veya STARTTLS kullanılmalıdır."
+        "quantum_threat": "User passwords and email contents travel in cleartext over unencrypted IMAP connections.",
+        "nist_rec": "Disable unencrypted IMAP (Port 143); allow only IMAPS (Port 993) or STARTTLS."
     },
     993: {
         "name": "IMAPS (IMAP over TLS)",
-        "category": "Güvenli E-Posta Erişim",
+        "category": "Secure Email Access",
         "protocol": "IMAPS",
         "default_severity": "HIGH",
-        "severity_label": "YÜKSEK (Güvenli E-Posta)",
+        "severity_label": "HIGH (Secure Email)",
         "is_operational": False,
         "default_risk": 75.0,
-        "quantum_threat": "TLS şifreli posta erişimi; klasik asimetrik sertifikalar gelecekte kuantum ile deşifre edilebilir.",
-        "nist_rec": "TLS 1.3 ve ML-KEM post-kuantum anahtar takasına geçiş yapın."
+        "quantum_threat": "TLS-encrypted mail access; classical asymmetric certificates can be decrypted in the future by quantum computers.",
+        "nist_rec": "Migrate to TLS 1.3 and ML-KEM post-quantum key exchange."
     },
     21: {
         "name": "FTP (File Transfer Protocol)",
-        "category": "Dosya Aktarımı",
+        "category": "File Transfer",
         "protocol": "FTP (RFC 959)",
         "default_severity": "IMMEDIATE",
-        "severity_label": "ACİL (Şifresiz Dosya Aktarımı)",
+        "severity_label": "IMMEDIATE (Unencrypted File Transfer)",
         "is_operational": False,
         "default_risk": 98.0,
-        "quantum_threat": "Kullanıcı adı, şifre ve dosya içerikleri tamamen şifresiz düz metin aktarılır.",
-        "nist_rec": "FTP servisini derhal devre dışı bırakın; SFTP (SSH) veya FTPS (TLS 1.3) kullanın."
+        "quantum_threat": "Usernames, passwords, and file contents are transmitted completely unencrypted in cleartext.",
+        "nist_rec": "Immediately disable FTP; use SFTP (SSH) or FTPS (TLS 1.3)."
     },
     22: {
         "name": "SSH (Secure Shell)",
-        "category": "Güvenli Yönetim Kabuğu",
+        "category": "Secure Management Shell",
         "protocol": "SSH-2.0",
         "default_severity": "CRITICAL",
-        "severity_label": "KRİTİK (Kuantum Kırılgan SSH)",
+        "severity_label": "CRITICAL (Quantum-Vulnerable SSH)",
         "is_operational": False,
         "default_risk": 75.0,
-        "quantum_threat": "SSH-2.0 Diffie-Hellman / ECDH anahtar değişimi Shor algoritması karşısında savunmasızdır (HNDL).",
-        "nist_rec": "OpenSSH sntrup761x25519-sha512@openssh.com veya FIPS 203 ML-KEM hibrit KEX yapılandırın."
+        "quantum_threat": "SSH-2.0 Diffie-Hellman / ECDH key exchange is vulnerable to Shor's algorithm (HNDL).",
+        "nist_rec": "Configure OpenSSH sntrup761x25519-sha512@openssh.com or FIPS 203 ML-KEM hybrid KEX."
     },
     80: {
         "name": "HTTP (World Wide Web)",
-        "category": "Açık Web Servisi",
+        "category": "Unencrypted Web Service",
         "protocol": "HTTP/1.1",
         "default_severity": "IMMEDIATE",
-        "severity_label": "ACİL (Şifresiz Web)",
+        "severity_label": "IMMEDIATE (Unencrypted Web)",
         "is_operational": False,
         "default_risk": 95.0,
-        "quantum_threat": "Web trafiği, çerezler ve form verileri şifresiz düz metin akar.",
-        "nist_rec": "HTTPStrictTransportSecurity (HSTS) ve TLS 1.3 yönlendirmesi tanımlayın."
+        "quantum_threat": "Web traffic, cookies, and form data travel in unencrypted cleartext.",
+        "nist_rec": "Configure HTTP Strict Transport Security (HSTS) and redirect to TLS 1.3."
     },
     443: {
         "name": "HTTPS (HTTP over TLS)",
-        "category": "Güvenli Web Servisi",
+        "category": "Secure Web Service",
         "protocol": "HTTPS",
         "default_severity": "HIGH",
-        "severity_label": "YÜKSEK (Standart TLS)",
+        "severity_label": "HIGH (Standard TLS)",
         "is_operational": False,
         "default_risk": 75.0,
-        "quantum_threat": "Klasik TLS oturumları RSA/ECDSA sertifikaları ve ECDHE anahtar takası nedeniyle HNDL tehdidi altındadır.",
-        "nist_rec": "TLS 1.3 zorunlu kılın; X25519MLKEM768 hibrit anahtar değişimini aktif edin."
+        "quantum_threat": "Classical TLS sessions are exposed to HNDL threats due to RSA/ECDSA certificates and ECDHE key exchange.",
+        "nist_rec": "Enforce TLS 1.3; enable X25519MLKEM768 hybrid key exchange."
     },
     8443: {
-        "name": "HTTPS Alt-Web / Yönetim Arayüzü",
-        "category": "Güvenli Yönetim Arayüzü",
+        "name": "HTTPS Alt-Web / Management Interface",
+        "category": "Secure Management Interface",
         "protocol": "HTTPS / TLS",
         "default_severity": "HIGH",
-        "severity_label": "YÜKSEK (Yönetim TLS)",
+        "severity_label": "HIGH (Management TLS)",
         "is_operational": False,
         "default_risk": 75.0,
-        "quantum_threat": "Yönetim arayüzü oturumları kaydedilirse gelecekte CRQC kuantum bilgisayarlarıyla çözülebilir.",
-        "nist_rec": "TLS 1.3 ve NIST FIPS 203 (ML-KEM-768) uygulayın."
+        "quantum_threat": "If management interface sessions are recorded, they can be decrypted in the future by CRQCs.",
+        "nist_rec": "Implement TLS 1.3 and NIST FIPS 203 (ML-KEM-768)."
     },
     8080: {
-        "name": "HTTP Alternatif Web Proxy",
-        "category": "Web Servisi / Proxy",
+        "name": "HTTP Alternative Web Proxy",
+        "category": "Web Service / Proxy",
         "protocol": "HTTP",
         "default_severity": "IMMEDIATE",
-        "severity_label": "ACİL (Şifresiz Web)",
+        "severity_label": "IMMEDIATE (Unencrypted Web)",
         "is_operational": False,
         "default_risk": 95.0,
-        "quantum_threat": "Şifresiz HTTP trafiği ağ dinlemelerine açıktır.",
-        "nist_rec": "TLS 1.3 şifrelemesi ekleyin."
+        "quantum_threat": "Unencrypted HTTP traffic is exposed to network eavesdropping.",
+        "nist_rec": "Add TLS 1.3 encryption."
     },
     8096: {
-        "name": "Jellyfin / Emby Medya Servisi",
-        "category": "Medya Akış Sunucusu",
+        "name": "Jellyfin / Emby Media Service",
+        "category": "Media Streaming Server",
         "protocol": "HTTP / Media Streaming",
         "default_severity": "IMMEDIATE",
-        "severity_label": "ACİL (Şifresiz Medya)",
+        "severity_label": "IMMEDIATE (Unencrypted Media)",
         "is_operational": False,
         "default_risk": 95.0,
-        "quantum_threat": "Medya akış sunucusu oturum tokenları ve video akışları şifresiz düz metin aktarılır.",
-        "nist_rec": "Jellyfin önüne TLS 1.3 ters vekil sunucu (Reverse Proxy) yapılandırın."
+        "quantum_threat": "Media streaming server session tokens and video streams are transmitted in unencrypted cleartext.",
+        "nist_rec": "Configure a TLS 1.3 Reverse Proxy in front of Jellyfin."
     },
     5985: {
         "name": "WinRM HTTP (Windows Remote Management)",
-        "category": "Uzak Yönetim Servisi",
+        "category": "Remote Management Service",
         "protocol": "WinRM / WS-Man",
         "default_severity": "HIGH",
-        "severity_label": "YÜKSEK (Uzak Yönetim)",
+        "severity_label": "HIGH (Remote Management)",
         "is_operational": False,
         "default_risk": 88.0,
-        "quantum_threat": "Windows uzak yönetim protokolü Kerberos veya NTLM ile kimlik doğrular; şifresiz HTTP üzerinde çalıştırılması risk taşır.",
-        "nist_rec": "WinRM HTTPS (Port 5986) kullanın; şifresiz WinRM (5985) servisini devre dışı bırakın."
+        "quantum_threat": "Windows Remote Management authenticates with Kerberos or NTLM; running over unencrypted HTTP introduces significant risk.",
+        "nist_rec": "Use WinRM HTTPS (Port 5986) and disable unencrypted WinRM (5985)."
     },
     5986: {
         "name": "WinRM HTTPS (Secure Windows Remote Management)",
-        "category": "Güvenli Uzak Yönetim",
+        "category": "Secure Remote Management",
         "protocol": "WinRM over TLS",
         "default_severity": "HIGH",
-        "severity_label": "YÜKSEK (Güvenli Uzak Yönetim)",
+        "severity_label": "HIGH (Secure Remote Management)",
         "is_operational": False,
         "default_risk": 80.0,
-        "quantum_threat": "TLS ile korunsa da klasik RSA sertifikaları Shor algoritmasına karşı kırılabilirdir.",
-        "nist_rec": "TLS 1.3 ve FIPS 203 ML-KEM PQC hibrit anahtarlama uygulayın."
+        "quantum_threat": "Although protected by TLS, classical RSA certificates are vulnerable to Shor's algorithm.",
+        "nist_rec": "Implement TLS 1.3 and FIPS 203 ML-KEM PQC hybrid key exchange."
     },
     1521: {
         "name": "Oracle Database TNS Listener",
-        "category": "Kurumsal Veritabanı",
+        "category": "Enterprise Database",
         "protocol": "Oracle TNS",
         "default_severity": "HIGH",
-        "severity_label": "YÜKSEK (Veritabanı)",
+        "severity_label": "HIGH (Database)",
         "is_operational": False,
         "default_risk": 82.0,
-        "quantum_threat": "Oracle TNS trafiği açık metin veya zayıf şifrelemeyle çalışabilir.",
-        "nist_rec": "Oracle Native Network Encryption (NNE) veya TLS 1.3 (TCPS) zorunlu kılın."
+        "quantum_threat": "Oracle TNS traffic may run in plaintext or with weak encryption.",
+        "nist_rec": "Enforce Oracle Native Network Encryption (NNE) or TLS 1.3 (TCPS)."
     },
     27017: {
-        "name": "MongoDB NoSQL Veritabanı",
-        "category": "Kurumsal Veritabanı",
+        "name": "MongoDB NoSQL Database",
+        "category": "Enterprise Database",
         "protocol": "MongoDB Wire Protocol",
         "default_severity": "HIGH",
-        "severity_label": "YÜKSEK (NoSQL Veritabanı)",
+        "severity_label": "HIGH (NoSQL Database)",
         "is_operational": False,
         "default_risk": 82.0,
-        "quantum_threat": "MongoDB bağlantıları TLS olmadan şifresiz BSON aktarır.",
-        "nist_rec": "TLS 1.3 'requireSSL' yapılandırmasını zorunlu kılın."
+        "quantum_threat": "MongoDB connections without TLS transmit unencrypted BSON data.",
+        "nist_rec": "Enforce TLS 1.3 with the 'requireSSL' configuration."
     },
     9200: {
         "name": "Elasticsearch REST API",
-        "category": "Arama & Log Altyapısı",
+        "category": "Search & Log Infrastructure",
         "protocol": "Elasticsearch HTTP/REST",
         "default_severity": "HIGH",
-        "severity_label": "YÜKSEK (Log & Arama)",
+        "severity_label": "HIGH (Logs & Search)",
         "is_operational": False,
         "default_risk": 85.0,
-        "quantum_threat": "Log verileri ve kurumsal aramalar şifresiz HTTP üzerinden dinlenebilir.",
-        "nist_rec": "Elasticsearch Security (xpack.security.http.ssl) TLS 1.3 aktif edin."
+        "quantum_threat": "Log data and enterprise search queries can be intercepted over unencrypted HTTP.",
+        "nist_rec": "Enable Elasticsearch Security (xpack.security.http.ssl) with TLS 1.3."
     }
 }
 
 # ---------------------------------------------------------------------------
-# Derin Paket İnceleme (DPI) & Protokol Doğrulama Motoru
+# Deep Packet Inspection (DPI) & Protocol Verification Engine
 # ---------------------------------------------------------------------------
 class EnterpriseDPIEngine:
     @staticmethod
@@ -3896,10 +3985,10 @@ class EnterpriseDPIEngine:
                 return {
                     "matched": True,
                     "service": "DNS (Domain Name System)",
-                    "signature": f"RFC 1035 TCP-DNS Başlık ve Yanıt Bayrakları Doğrulandı (QR=1, {rcode_desc})",
+                    "signature": f"RFC 1035 TCP-DNS Header and Response Flags Verified (QR=1, {rcode_desc})",
                     "confidence_pct": 98,
                     "confidence": "HIGH",
-                    "confidence_label": "YÜKSEK (%98 İmzalı)"
+                    "confidence_label": "HIGH (98% Signature)"
                 }
         except Exception:
             pass
@@ -3916,21 +4005,21 @@ class EnterpriseDPIEngine:
             resp = s.recv(1024).decode("latin1", errors="ignore")
             s.close()
             if "HTTP/1." in resp or "HTTP/2" in resp:
-                server_name = "Bilinmeyen HTTP Sunucusu"
+                server_name = "Unknown HTTP Server"
                 for line in resp.split("\r\n"):
                     if line.lower().startswith("server:"):
                         server_name = line.split(":", 1)[1].strip()
                         break
                 if port == 8096 or "jellyfin" in resp.lower() or "jellyfin" in server_name.lower():
-                    server_name = "Jellyfin Medya Sunucusu (Kestrel)"
+                    server_name = "Jellyfin Media Server (Kestrel)"
                 return {
                     "matched": True,
-                    "service": "HTTP Web Servisi",
-                    "signature": f"HTTP/1.1 Başlık İmzası Doğrulandı ({server_name})",
+                    "service": "HTTP Web Service",
+                    "signature": f"HTTP/1.1 Header Signature Verified ({server_name})",
                     "server_banner": server_name,
                     "confidence_pct": 95,
                     "confidence": "HIGH",
-                    "confidence_label": "YÜKSEK (%95 İmzalı)"
+                    "confidence_label": "HIGH (95% Signature)"
                 }
         except Exception:
             pass
@@ -3948,11 +4037,11 @@ class EnterpriseDPIEngine:
                 return {
                     "matched": True,
                     "service": "SSH (Secure Shell)",
-                    "signature": f"RFC 4253 SSH-2.0 Protokol Karşılama İmzası ({banner})",
+                    "signature": f"RFC 4253 SSH-2.0 Protocol Greeting Signature ({banner})",
                     "server_banner": banner,
                     "confidence_pct": 99,
                     "confidence": "HIGH",
-                    "confidence_label": "YÜKSEK (%99 İmzalı)"
+                    "confidence_label": "HIGH (99% Signature)"
                 }
         except Exception:
             pass
@@ -3993,14 +4082,14 @@ class EnterpriseDPIEngine:
             resp = s.recv(256)
             s.close()
             if len(resp) >= 8 and (b"\xfeSMB" in resp or b"\xffSMB" in resp):
-                ver = "SMBv2/v3" if b"\xfeSMB" in resp else "SMBv1 (Güvensiz Miras)"
+                ver = "SMBv2/v3" if b"\xfeSMB" in resp else "SMBv1 (Insecure Legacy)"
                 return {
                     "matched": True,
-                    "service": "SMB / CIFS (Windows Dosya Paylaşımı & RPC)",
-                    "signature": f"Microsoft {ver} Negotiate El Sıkışma İmzası Doğrulandı",
+                    "service": "SMB / CIFS (Windows File Sharing & RPC)",
+                    "signature": f"Microsoft {ver} Negotiate Handshake Signature Verified",
                     "confidence_pct": 98,
                     "confidence": "HIGH",
-                    "confidence_label": "YÜKSEK (%98 İmzalı)"
+                    "confidence_label": "HIGH (98% Signature)"
                 }
         except Exception:
             pass
@@ -4024,10 +4113,10 @@ class EnterpriseDPIEngine:
                 return {
                     "matched": True,
                     "service": "Microsoft SQL Server (TDS)",
-                    "signature": "MS-TDS Pre-Login Protokol Belirteç İmzası Doğrulandı (0x0401)",
+                    "signature": "MS-TDS Pre-Login Protocol Token Signature Verified (0x0401)",
                     "confidence_pct": 96,
                     "confidence": "HIGH",
-                    "confidence_label": "YÜKSEK (%96 İmzalı)"
+                    "confidence_label": "HIGH (96% Signature)"
                 }
         except Exception:
             pass
@@ -4047,11 +4136,11 @@ class EnterpriseDPIEngine:
                 return {
                     "matched": True,
                     "service": "MySQL / MariaDB",
-                    "signature": f"MySQL Protocol v10 İlk Karşılama İmzası Doğrulandı ({srv_ver})",
+                    "signature": f"MySQL Protocol v10 Initial Handshake Signature Verified ({srv_ver})",
                     "server_banner": srv_ver,
                     "confidence_pct": 98,
                     "confidence": "HIGH",
-                    "confidence_label": "YÜKSEK (%98 İmzalı)"
+                    "confidence_label": "HIGH (98% Signature)"
                 }
         except Exception:
             pass
@@ -4067,14 +4156,14 @@ class EnterpriseDPIEngine:
             resp = s.recv(16)
             s.close()
             if resp in (b"S", b"N"):
-                ssl_sup = "SSL Destekleniyor" if resp == b"S" else "SSL Desteklenmiyor (Düz Metin)"
+                ssl_sup = "SSL Supported" if resp == b"S" else "SSL Not Supported (Cleartext)"
                 return {
                     "matched": True,
                     "service": "PostgreSQL",
-                    "signature": f"PostgreSQL SSLRequest Wire Yanıtı Alındı ('{resp.decode()}' - {ssl_sup})",
+                    "signature": f"PostgreSQL SSLRequest Wire Response Received ('{resp.decode()}' - {ssl_sup})",
                     "confidence_pct": 96,
                     "confidence": "HIGH",
-                    "confidence_label": "YÜKSEK (%96 İmzalı)"
+                    "confidence_label": "HIGH (96% Signature)"
                 }
         except Exception:
             pass
@@ -4093,10 +4182,10 @@ class EnterpriseDPIEngine:
                 return {
                     "matched": True,
                     "service": "Redis (In-Memory Key-Value Store)",
-                    "signature": f"Redis RESP Protokol Cevabı Doğrulandı ({resp.strip()[:30]})",
+                    "signature": f"Redis RESP Protocol Response Verified ({resp.strip()[:30]})",
                     "confidence_pct": 98,
                     "confidence": "HIGH",
-                    "confidence_label": "YÜKSEK (%98 İmzalı)"
+                    "confidence_label": "HIGH (98% Signature)"
                 }
         except Exception:
             pass
@@ -4114,10 +4203,10 @@ class EnterpriseDPIEngine:
                 return {
                     "matched": True,
                     "service": "SMTP (Simple Mail Transfer Protocol)",
-                    "signature": f"RFC 5321 SMTP 220 Karşılama Başlığı Doğrulandı",
+                    "signature": f"RFC 5321 SMTP 220 Greeting Header Verified",
                     "confidence_pct": 97,
                     "confidence": "HIGH",
-                    "confidence_label": "YÜKSEK (%97 İmzalı)"
+                    "confidence_label": "HIGH (97% Signature)"
                 }
         except Exception:
             pass
@@ -4135,10 +4224,10 @@ class EnterpriseDPIEngine:
                 return {
                     "matched": True,
                     "service": "IMAP (Internet Message Access Protocol)",
-                    "signature": f"RFC 3501 IMAP4rev1 '* OK' Sunucu İmzası Doğrulandı",
+                    "signature": f"RFC 3501 IMAP4rev1 '* OK' Server Signature Verified",
                     "confidence_pct": 97,
                     "confidence": "HIGH",
-                    "confidence_label": "YÜKSEK (%97 İmzalı)"
+                    "confidence_label": "HIGH (97% Signature)"
                 }
         except Exception:
             pass
@@ -4147,9 +4236,9 @@ class EnterpriseDPIEngine:
     @classmethod
     def deep_inspect_non_tls(cls, host, port, timeout=1.5):
         predicted = ENTERPRISE_SERVICES.get(port)
-        predicted_name = predicted["name"] if predicted else f"Tanımlanmamış Özel Port (Port {port})"
+        predicted_name = predicted["name"] if predicted else f"Unassigned Custom Port (Port {port})"
 
-        # 1. Tahmin Edilen Porta Özel Öncelikli DPI Probu
+        # 1. Priority DPI Probe tailored to the Predicted Port
         matched_probe = None
         if port == 53:
             matched_probe = cls.probe_dns(host, port, timeout)
@@ -4172,7 +4261,7 @@ class EnterpriseDPIEngine:
         elif port in (80, 8080, 8096, 5000, 3000, 8000, 8888):
             matched_probe = cls.probe_http(host, port, timeout)
 
-        # 2. Port Tahmini İle Paket İmzası Tam Uyuştuysa
+        # 2. If Port Prediction Matches the Packet Signature
         if matched_probe and matched_probe.get("matched"):
             actual_service = matched_probe["service"]
             dpi_sig = matched_probe["signature"]
@@ -4181,7 +4270,7 @@ class EnterpriseDPIEngine:
             conf_label = matched_probe["confidence_label"]
             server_banner = matched_probe.get("server_banner", actual_service)
 
-            # Özel Operasyonel / Altyapı Protokolleri (DNS, NTP)
+            # Special Operational / Infrastructure Protocols (DNS, NTP)
             if port in (53, 123) or (predicted and predicted.get("is_operational")):
                 return {
                     "predicted_service": predicted_name,
@@ -4192,31 +4281,31 @@ class EnterpriseDPIEngine:
                     "confidence_pct": conf_pct,
                     "confidence_label": conf_label,
                     "severity": "LOW",
-                    "severity_label": "DÜŞÜK (Altyapı)",
+                    "severity_label": "LOW (Infrastructure)",
                     "risk_score": 15.0,
                     "classification": "INFO_OPERATIONAL",
-                    "classification_label": "BİLGİ: DNS Altyapı Protokolü",
+                    "classification_label": "INFO: DNS Infrastructure Protocol",
                     "analyst_queue": False,
                     "review_required": False,
                     "is_operational": True,
                     "tls_version": "DNS/TCP (RFC 1035)",
-                    "cipher_name": "YOK (Altyapı Protokolü - HNDL Riski Yok)",
+                    "cipher_name": "NONE (Infrastructure Protocol - No HNDL Risk)",
                     "secret_bits": 0,
-                    "pub_key_desc": "DNS Alan Adı Çözümleme Servisi",
+                    "pub_key_desc": "DNS Domain Name Resolution Service",
                     "pub_key_type": "None",
-                    "sig_algo": "YOK (DNS RCODE_0)",
-                    "subject": f"DNS Çözümleyici ({host}:{port})",
-                    "issuer": "Operasyonel Ağ Altyapısı",
-                    "kex_status": "Anahtar Takası Yok (Şifresiz Altyapı)",
-                    "cert_status": "Sertifika Yok (DNS Altyapı Trafiği)",
-                    "sym_status": "0-bit (Kullanıcı Verisi İçermez)",
-                    "hndl_verdict": "DNS (Port 53), alan adı çözümleme altyapı servisidir. Standart DNS trafiği kullanıcı verisi şifrelemez; bu nedenle Harvest Now, Decrypt Later (HNDL) asimetrik anahtar kırılma riski içermez. Paket imzası doğrulanmıştır.",
-                    "nist_recommendation": "DNS operasyonel trafiği normal kabul edilir. Kritik gizlilik ve veri bütünlüğü için DNSSEC veya DoT/DoH Post-Kuantum hibrit KEX (FIPS 203) değerlendirilebilir.",
+                    "sig_algo": "NONE (DNS RCODE_0)",
+                    "subject": f"DNS Resolver ({host}:{port})",
+                    "issuer": "Operational Network Infrastructure",
+                    "kex_status": "No Key Exchange (Unencrypted Infrastructure)",
+                    "cert_status": "No Certificate (DNS Infrastructure Traffic)",
+                    "sym_status": "0-bit (No User Payload Data)",
+                    "hndl_verdict": "DNS (Port 53) is a domain name resolution infrastructure service. Standard DNS traffic does not encrypt user data; therefore it carries no Harvest Now, Decrypt Later (HNDL) asymmetric key-breakage risk. Packet signature has been verified.",
+                    "nist_recommendation": "DNS operational traffic is considered normal. For critical privacy and data integrity, DNSSEC or DoT/DoH with Post-Quantum hybrid KEX (FIPS 203) may be evaluated.",
                     "is_legacy_broken": False,
                     "is_shor_vulnerable": False
                 }
 
-            # HTTP Düz Metin
+            # HTTP Cleartext
             elif "HTTP" in actual_service:
                 return {
                     "predicted_service": predicted_name,
@@ -4227,31 +4316,31 @@ class EnterpriseDPIEngine:
                     "confidence_pct": conf_pct,
                     "confidence_label": conf_label,
                     "severity": "IMMEDIATE",
-                    "severity_label": "ACİL (Şifresiz Metin)",
+                    "severity_label": "IMMEDIATE (Cleartext)",
                     "risk_score": 95.0,
                     "classification": "IMMEDIATE_LEGACY",
-                    "classification_label": "ACİL: Şifresiz Düz Metin (HTTP)",
+                    "classification_label": "IMMEDIATE: Unencrypted Cleartext (HTTP)",
                     "analyst_queue": False,
                     "review_required": False,
                     "is_operational": False,
-                    "tls_version": "ŞİFRESİZ (HTTP/1.1)",
-                    "cipher_name": "YOK (Açık Düz Metin / Cleartext)",
+                    "tls_version": "UNENCRYPTED (HTTP/1.1)",
+                    "cipher_name": "NONE (Cleartext / Plaintext)",
                     "secret_bits": 0,
-                    "pub_key_desc": f"HTTP Sunucusu ({server_banner})",
+                    "pub_key_desc": f"HTTP Server ({server_banner})",
                     "pub_key_type": "None",
-                    "sig_algo": "YOK",
+                    "sig_algo": "NONE",
                     "subject": server_banner,
-                    "issuer": "YOK",
-                    "kex_status": "Anahtar Takası Yok (Trafik Şifrelenmiyor)",
-                    "cert_status": "Sertifika Yok (Kimlik Doğrulama Sıfır)",
-                    "sym_status": "0-bit (Tamamen Açık Düz Metin)",
-                    "hndl_verdict": f"KRİTİK GÜVENLİK AÇIĞI: Bu hedefte ({server_banner} - Port {port}) hiçbir TLS/HTTPS şifrelemesi bulunmamaktadır. Veriler ağdan açık düz metin akmaktadır.",
-                    "nist_recommendation": "Acilen bu servisin önüne TLS 1.3 destekli bir ters vekil sunucu (Reverse Proxy) veya doğrudan HTTPS sertifikası ekleyin.",
+                    "issuer": "NONE",
+                    "kex_status": "No Key Exchange (Unencrypted Traffic)",
+                    "cert_status": "No Certificate (Zero Authentication)",
+                    "sym_status": "0-bit (Completely Unencrypted Cleartext)",
+                    "hndl_verdict": f"CRITICAL SECURITY VULNERABILITY: This target ({server_banner} - Port {port}) has no TLS/HTTPS encryption. Data is transmitted in unencrypted cleartext across the network.",
+                    "nist_recommendation": "Immediately deploy a TLS 1.3-enabled Reverse Proxy or configure a direct HTTPS certificate in front of this service.",
                     "is_legacy_broken": True,
                     "is_shor_vulnerable": True
                 }
 
-            # SSH Servisi
+            # SSH Service
             elif "SSH" in actual_service:
                 return {
                     "predicted_service": predicted_name,
@@ -4262,34 +4351,34 @@ class EnterpriseDPIEngine:
                     "confidence_pct": conf_pct,
                     "confidence_label": conf_label,
                     "severity": "CRITICAL",
-                    "severity_label": "KRİTİK (Kuantum Kırılgan)",
+                    "severity_label": "CRITICAL (Quantum Vulnerable)",
                     "risk_score": 75.0,
                     "classification": "CRITICAL_HNDL",
-                    "classification_label": "KRİTİK: Kuantum Kırılgan (SSH-2.0)",
+                    "classification_label": "CRITICAL: Quantum Vulnerable (SSH-2.0)",
                     "analyst_queue": False,
                     "review_required": False,
                     "is_operational": False,
                     "tls_version": "SSH-2.0",
-                    "cipher_name": "SSH Şifreli Tünel",
+                    "cipher_name": "SSH Encrypted Tunnel",
                     "secret_bits": 256,
-                    "pub_key_desc": f"SSH Sunucusu ({server_banner})",
+                    "pub_key_desc": f"SSH Server ({server_banner})",
                     "pub_key_type": "SSHHostKey",
                     "sig_algo": "SSH-KEX",
                     "subject": server_banner,
                     "issuer": "SSH HostKey",
-                    "kex_status": "Klasik Diffie-Hellman / ECDH (Shor ile Kırılgan)",
-                    "cert_status": "Klasik SSH Host Anahtarı (RSA / ECDSA)",
+                    "kex_status": "Classical Diffie-Hellman / ECDH (Vulnerable to Shor)",
+                    "cert_status": "Classical SSH Host Key (RSA / ECDSA)",
                     "sym_status": "ChaCha20 / AES-CTR",
-                    "hndl_verdict": "SSH-2.0 protokolü klasik şifreli tünel sunsa da standart anahtar değişimi (Diffie-Hellman / ECDH) Shor algoritmasıyla kuantum bilgisayarlar karşısında savunmasızdır.",
-                    "nist_recommendation": "Post-Kuantum SSH hibrit anahtar takası (sntrup761x25519-sha512@openssh.com veya FIPS 203 ML-KEM) yapılandırın.",
+                    "hndl_verdict": "Although SSH-2.0 provides a classical encrypted tunnel, its standard key exchange (Diffie-Hellman / ECDH) is vulnerable to quantum computers running Shor's algorithm.",
+                    "nist_recommendation": "Configure Post-Quantum SSH hybrid key exchange (sntrup761x25519-sha512@openssh.com or FIPS 203 ML-KEM).",
                     "is_legacy_broken": False,
                     "is_shor_vulnerable": True
                 }
 
-            # Diğer Kurumsal Doğrulanmış Protokoller (SMB, MSSQL, MySQL, Postgres, Redis, vb.)
+            # Other Verified Enterprise Protocols (SMB, MSSQL, MySQL, Postgres, Redis, etc.)
             else:
                 sev = predicted.get("default_severity", "HIGH") if predicted else "HIGH"
-                sev_lbl = predicted.get("severity_label", "YÜKSEK") if predicted else "YÜKSEK"
+                sev_lbl = predicted.get("severity_label", "HIGH") if predicted else "HIGH"
                 risk_val = predicted.get("default_risk", 82.0) if predicted else 82.0
                 return {
                     "predicted_service": predicted_name,
@@ -4303,103 +4392,103 @@ class EnterpriseDPIEngine:
                     "severity_label": sev_lbl,
                     "risk_score": risk_val,
                     "classification": "CRITICAL_HNDL" if sev in ("CRITICAL", "HIGH") else "IMMEDIATE_LEGACY",
-                    "classification_label": f"DOĞRULANDI: {actual_service}",
+                    "classification_label": f"VERIFIED: {actual_service}",
                     "analyst_queue": False,
                     "review_required": False,
                     "is_operational": False,
-                    "tls_version": f"{actual_service} Wire Protokolü",
-                    "cipher_name": "Kurumsal Yerel Protokol Akışı",
+                    "tls_version": f"{actual_service} Wire Protocol",
+                    "cipher_name": "Enterprise Native Protocol Stream",
                     "secret_bits": 0,
-                    "pub_key_desc": f"{actual_service} (DPI İmzasıyla Doğrulandı)",
+                    "pub_key_desc": f"{actual_service} (Verified by DPI Signature)",
                     "pub_key_type": "NativeWire",
                     "sig_algo": "DPI-Verified",
                     "subject": f"{actual_service} ({host}:{port})",
-                    "issuer": "Kurumsal Servis",
-                    "kex_status": "Yerel Kimlik Doğrulama / Müzakere",
-                    "cert_status": "TLS Sertifikası Yok / Düz Protokol",
-                    "sym_status": "Protokole Bağlı",
-                    "hndl_verdict": predicted.get("quantum_threat", "Bu servis yerel kurumsal protokol üzerinde çalışmaktadır.") if predicted else "Yerel kurumsal protokol.",
-                    "nist_recommendation": predicted.get("nist_rec", "Taşıma katmanı şifrelemesi (TLS 1.3 + PQC) ekleyin.") if predicted else "TLS 1.3 yapılandırın.",
+                    "issuer": "Enterprise Service",
+                    "kex_status": "Native Authentication / Negotiation",
+                    "cert_status": "No TLS Certificate / Plain Protocol",
+                    "sym_status": "Protocol Dependent",
+                    "hndl_verdict": predicted.get("quantum_threat", "This service operates over a native enterprise wire protocol.") if predicted else "Native enterprise protocol.",
+                    "nist_recommendation": predicted.get("nist_rec", "Add transport layer encryption (TLS 1.3 + PQC).") if predicted else "Configure TLS 1.3.",
                     "is_legacy_broken": (sev == "IMMEDIATE"),
                     "is_shor_vulnerable": True
                 }
 
-        # 3. Port Tahmini Tutmadıysa Genel Fallback Probları Dene (Port Uyuşmazlığı Tespiti)
+        # 3. If Port Prediction Did Not Match, Try General Fallback Probes (Port Mismatch Detection)
         fallback_probe = cls.probe_http(host, port, timeout=0.8) or cls.probe_ssh(host, port, timeout=0.8) or cls.probe_dns(host, port, timeout=0.8)
         if fallback_probe and fallback_probe.get("matched"):
-            # Port Uyuşmazlığı (Örn: Port 53 üzerinde HTTP veya Port 80 üzerinde SSH!)
+            # Port Mismatch (e.g., HTTP on Port 53 or SSH on Port 80!)
             actual_srv = fallback_probe["service"]
             dpi_sig = fallback_probe["signature"]
             return {
                 "predicted_service": predicted_name,
                 "actual_service": actual_srv,
-                "dpi_signature": f"UYUŞMAZLIK: Port {port} ({predicted_name}) beklenirken {actual_srv} tespit edildi ({dpi_sig})",
+                "dpi_signature": f"MISMATCH: Expected Port {port} ({predicted_name}), detected {actual_srv} ({dpi_sig})",
                 "verified": False,
                 "confidence": "MEDIUM",
                 "confidence_pct": 65,
-                "confidence_label": "ORTA (%65 Uyuşmazlık)",
+                "confidence_label": "MEDIUM (65% Mismatch)",
                 "severity": "HIGH",
-                "severity_label": "YÜKSEK (Port Uyuşmazlığı)",
+                "severity_label": "HIGH (Port Mismatch)",
                 "risk_score": 70.0,
                 "classification": "UNCERTAIN_REVIEW",
-                "classification_label": "BELİRSİZ: Port/Protokol Uyuşmazlığı",
+                "classification_label": "UNCERTAIN: Port/Protocol Mismatch",
                 "analyst_queue": True,
                 "review_required": True,
                 "is_operational": False,
-                "tls_version": f"Uyuşmazlık: Port-{port}",
-                "cipher_name": f"Beklenmeyen {actual_srv}",
+                "tls_version": f"Mismatch: Port-{port}",
+                "cipher_name": f"Unexpected {actual_srv}",
                 "secret_bits": 0,
-                "pub_key_desc": f"Port {port} üzerinde {actual_srv}",
+                "pub_key_desc": f"{actual_srv} on Port {port}",
                 "pub_key_type": "Mismatched",
-                "sig_algo": "UYUŞMAZLIK",
-                "subject": f"Port Tahmini: {predicted_name} != Gerçek: {actual_srv}",
-                "issuer": "Bilinmeyen Servis Eşleşmesi",
-                "kex_status": "Belirsiz / Uyuşmazlık",
-                "cert_status": "Belirsiz",
-                "sym_status": "Bilinmiyor",
-                "hndl_verdict": f"DİKKAT: Port tahmini ({predicted_name}) ile dönen yanıt ({actual_srv}) birbiriyle uyuşmuyor. Beklenmeyen servis davranışı, gizli tünel veya arka kapı ihtimaline karşı analist kuyruğuna alınmıştır.",
-                "nist_recommendation": "Ağ analisti tarafından bu port üzerindeki anormal trafik Wireshark ile incelenmeli ve doğru kurumsal port yapılandırması sağlanmalıdır.",
+                "sig_algo": "MISMATCH",
+                "subject": f"Port Prediction: {predicted_name} != Actual: {actual_srv}",
+                "issuer": "Unknown Service Match",
+                "kex_status": "Uncertain / Mismatch",
+                "cert_status": "Uncertain",
+                "sym_status": "Unknown",
+                "hndl_verdict": f"WARNING: The predicted service ({predicted_name}) does not match the actual response ({actual_srv}). Escalated to the analyst queue due to potential unexpected service behavior, covert tunnel, or backdoor.",
+                "nist_recommendation": "A network analyst should inspect the anomalous traffic on this port with Wireshark and enforce proper enterprise port configuration.",
                 "is_legacy_broken": True,
                 "is_shor_vulnerable": True
             }
 
-        # 4. Hiçbir İmza Eşleşmediyse: DOĞRULANAMAYAN / BİLİNMEYEN SERVİS (Analist Kuyruğuna Sevk)
-        # Sessizce düşük skora düşürülmez; severity=MEDIUM, confidence=LOW olarak analist kuyruğuna alınır.
+        # 4. If No Signature Matched: UNVERIFIED / UNKNOWN SERVICE (Route to Analyst Queue)
+        # Never silently downgraded; queued for analyst review with severity=MEDIUM, confidence=LOW.
         return {
             "predicted_service": predicted_name,
-            "actual_service": "Bilinmeyen Servis",
-            "dpi_signature": f"Tanınmayan Protokol / İkili Akış (DPI İmzası Eşleşmedi - Port {port})",
+            "actual_service": "Unknown Service",
+            "dpi_signature": f"Unrecognized Protocol / Binary Stream (No DPI Signature Match - Port {port})",
             "verified": False,
             "confidence": "LOW",
             "confidence_pct": 25,
-            "confidence_label": "DÜŞÜK (%25 Doğrulanamadı)",
+            "confidence_label": "LOW (25% Unverified)",
             "severity": "MEDIUM",
-            "severity_label": "ORTA (Belirsiz Risk)",
+            "severity_label": "MEDIUM (Uncertain Risk)",
             "risk_score": 50.0,
             "classification": "UNCERTAIN_REVIEW",
-            "classification_label": "BELİRSİZ: Analist İncelemesi Gerektirir",
+            "classification_label": "UNCERTAIN: Requires Analyst Review",
             "analyst_queue": True,
             "review_required": True,
             "is_operational": False,
             "tls_version": f"TCP/Port-{port}",
-            "cipher_name": "TCP Ham Akış (Bilinmeyen İkili Akış)",
+            "cipher_name": "Raw TCP Stream (Unknown Binary Stream)",
             "secret_bits": 0,
-            "pub_key_desc": f"Bilinmeyen Servis (DPI İmzası Eşleşmedi - Port {port})",
+            "pub_key_desc": f"Unknown Service (No DPI Signature Match - Port {port})",
             "pub_key_type": "Unknown",
-            "sig_algo": "Yok",
-            "subject": f"Bilinmeyen Servis (Port {port})",
-            "issuer": "Yok",
-            "kex_status": "Doğrulanamadı (Şifresiz / Tescilli Tünel)",
-            "cert_status": "Sertifika Yok / Alınamadı",
-            "sym_status": "Bilinmiyor (DPI İmzası Eşleşmedi)",
-            "hndl_verdict": f"Port {port} açıktır ancak gelen yanıt kurumsal imza veritabanındaki 30+ protokolle doğrulanmamıştır. Sessizce düşük skora düşürülmemiş olup, olası özel şifreli tünel, tescilli IoT protokolü veya arka kapı şüphesine karşı analist kuyruğuna alınmıştır.",
-            "nist_recommendation": "Ağ analisti tarafından Wireshark / pcap seviyesinde manuel analiz yapılmalı; kullanılan tescilli kriptografik mekanizmalar çözümlenerek PQC migrasyon envanterine kaydedilmelidir.",
+            "sig_algo": "None",
+            "subject": f"Unknown Service (Port {port})",
+            "issuer": "None",
+            "kex_status": "Unverified (Plaintext / Proprietary Tunnel)",
+            "cert_status": "No Certificate / Unavailable",
+            "sym_status": "Unknown (No DPI Signature Match)",
+            "hndl_verdict": f"Port {port} is open, but the response did not match any of the 30+ protocols in the enterprise signature database. Rather than silently assigning a low score, it has been escalated to the analyst queue for potential custom encrypted tunnel, proprietary IoT protocol, or backdoor investigation.",
+            "nist_recommendation": "A network analyst should perform manual Wireshark / pcap inspection, identify any proprietary cryptographic mechanisms in use, and record them in the PQC migration inventory.",
             "is_legacy_broken": False,
             "is_shor_vulnerable": True
         }
 
 # ---------------------------------------------------------------------------
-# Aktif Çoklu Protokol ve Versiyon Bazlı TLS ClientHello Denetim Motoru
+# Active Multi-Protocol and Version-Based TLS ClientHello Audit Engine
 # ---------------------------------------------------------------------------
 def is_ip_address(s):
     if not s or not isinstance(s, str):
@@ -4421,17 +4510,17 @@ def resolve_ptr_hostname(ip):
 
 class ActiveProtocolProbeEngine:
     """
-    Aktif Çoklu Protokol ve Versiyon Bazlı TLS ClientHello Denetçisi.
-    Her hedef için TLS 1.3, TLS 1.2, TLS 1.1, TLS 1.0 ve RFC 7507 SCSV'ye özel
-    kasıtlı ClientHello denemeleri gönderir; bilinen JA3 parmak izlerini simüle eder;
-    WAF/IDS tetiklememek için kontrollü gecikme (jitter) uygular;
-    yük dengeleyici arkasındaki çoklu düğüm (multi-node) tutarsızlıklarını tespit eder.
+    Active Multi-Protocol and Version-Based TLS ClientHello Auditor.
+    Sends deliberate ClientHello probes for TLS 1.3, TLS 1.2, TLS 1.1, TLS 1.0,
+    and RFC 7507 SCSV to each target; simulates known JA3 fingerprints;
+    applies controlled delay (jitter) to avoid triggering WAF/IDS;
+    and detects multi-node inconsistencies behind load balancers.
     """
     PROBE_PROFILES = [
         {
             "id": "TLSv1.3",
             "protocol": "TLSv1.3",
-            "name": "Modern Tarayıcı Profili (Chrome 131+ / Post-Kuantum X25519MLKEM768)",
+            "name": "Modern Browser Profile (Chrome 131+ / Post-Quantum X25519MLKEM768)",
             "ja3_sig": "771,4865-4866-4867-49195-49199,0-23-65281-10-11-35-16-5-13-18-51-45-43-27-17513,4588-29-23-24,0",
             "ciphers": "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256",
             "min_ver": ssl.TLSVersion.TLSv1_3,
@@ -4440,7 +4529,7 @@ class ActiveProtocolProbeEngine:
         {
             "id": "TLSv1.2",
             "protocol": "TLSv1.2",
-            "name": "Standart Modern İstemci (Firefox / Chrome TLS 1.2)",
+            "name": "Standard Modern Client (Firefox / Chrome TLS 1.2)",
             "ja3_sig": "771,49195-49199-52393-52392-49196-49200-49161-49171-156-157-47-53,0-23-65281-10-11-35-16-13,29-23-24,0",
             "ciphers": "HIGH:!aNULL:!eNULL:!RC4:!3DES",
             "min_ver": ssl.TLSVersion.TLSv1_2,
@@ -4449,7 +4538,7 @@ class ActiveProtocolProbeEngine:
         {
             "id": "TLSv1.1",
             "protocol": "TLSv1.1",
-            "name": "Eski İstemci Simülasyonu (Windows 7 / IE11 Legacy TLS 1.1)",
+            "name": "Legacy Client Simulation (Windows 7 / IE11 Legacy TLS 1.1)",
             "ja3_sig": "770,49195-49199-49161-49171-47-53-10,0-10-11-13-35-23,23-24,0",
             "ciphers": "DEFAULT:@SECLEVEL=0:ALL:!aNULL:!eNULL",
             "min_ver": ssl.TLSVersion.TLSv1_1,
@@ -4458,7 +4547,7 @@ class ActiveProtocolProbeEngine:
         {
             "id": "TLSv1.0",
             "protocol": "TLSv1.0",
-            "name": "Kritik Eski İstemci Simülasyonu (Android 4.4 KitKat / WinXP SP3 TLS 1.0)",
+            "name": "Critical Legacy Client Simulation (Android 4.4 KitKat / WinXP SP3 TLS 1.0)",
             "ja3_sig": "769,49161-49171-49162-49172-47-53-10,0-10-11-23,23-24,0",
             "ciphers": "DEFAULT:@SECLEVEL=0:ALL:!aNULL:!eNULL",
             "min_ver": ssl.TLSVersion.TLSv1,
@@ -4471,13 +4560,13 @@ class ActiveProtocolProbeEngine:
         import warnings
         now_utc = datetime.now(timezone.utc)
 
-        # 1. SNI Doğrulaması (RFC 6066)
+        # 1. SNI Validation (RFC 6066)
         if is_ip_address(host):
             sni_host = resolve_ptr_hostname(host)
         else:
             sni_host = host
 
-        # 2. IP Adresleri ve Çoklu Düğüm Tespiti
+        # 2. IP Addresses and Multi-Node Detection
         unique_ips = []
         if explicit_ip and is_ip_address(explicit_ip):
             unique_ips.append(explicit_ip)
@@ -4495,15 +4584,15 @@ class ActiveProtocolProbeEngine:
         if not unique_ips:
             unique_ips = [host]
 
-        # Çoklu Düğüm Örneklem Planı
+        # Multi-Node Sampling Plan
         target_nodes = []
         if len(unique_ips) > 1:
             for idx, ip in enumerate(unique_ips[:3]):
-                target_nodes.append({"label": f"Düğüm #{idx+1} ({ip})", "ip": ip, "round": 1})
+                target_nodes.append({"label": f"Node #{idx+1} ({ip})", "ip": ip, "round": 1})
         else:
             single_ip = unique_ips[0]
-            target_nodes.append({"label": f"Düğüm #1 ({single_ip})", "ip": single_ip, "round": 1})
-            target_nodes.append({"label": f"Düğüm #1 (Örneklem Turu 2 - {single_ip})", "ip": single_ip, "round": 2})
+            target_nodes.append({"label": f"Node #1 ({single_ip})", "ip": single_ip, "round": 1})
+            target_nodes.append({"label": f"Node #1 (Sample Round 2 - {single_ip})", "ip": single_ip, "round": 2})
 
         all_node_samples = []
         primary_probes = []
@@ -4519,11 +4608,11 @@ class ActiveProtocolProbeEngine:
             node_label = node["label"]
             node_probe_results = []
 
-            # WAF/IDS Kaçınma: Düğümler ve turlar arası kontrollü gecikme
+            # WAF/IDS Evasion: Controlled delay between nodes and rounds
             time.sleep(random.uniform(0.10, 0.20))
 
             for p_def in cls.PROBE_PROFILES:
-                # Probe adımları arası kontrollü gecikme (Jitter)
+                # Controlled delay (Jitter) between probe steps
                 time.sleep(random.uniform(0.08, 0.16))
                 t0 = time.perf_counter()
 
@@ -4554,7 +4643,7 @@ class ActiveProtocolProbeEngine:
                         with ctx.wrap_socket(s, **wrap_kwargs) as ss:
                             lat = round((time.perf_counter() - t0) * 1000, 1)
                             c_name, c_ver, c_bits = ss.cipher()
-                            alpn = ss.selected_alpn_protocol() or "yok"
+                            alpn = ss.selected_alpn_protocol() or "none"
                             if not captured_cert_der:
                                 try:
                                     captured_cert_der = ss.getpeercert(binary_form=True)
@@ -4562,8 +4651,8 @@ class ActiveProtocolProbeEngine:
                                     pass
                             is_ok = True
                             status = "ACCEPTED"
-                            raw_response = f"ServerHello (Sürüm: {c_ver}, Ciphersuite: {c_name}, {c_bits}-bit, ALPN: {alpn})"
-                            detail = f"El sıkışması başarılı ({c_name}, {lat}ms)"
+                            raw_response = f"ServerHello (Version: {c_ver}, Ciphersuite: {c_name}, {c_bits}-bit, ALPN: {alpn})"
+                            detail = f"Handshake succeeded ({c_name}, {lat}ms)"
 
                             if p_def["id"] == "TLSv1.3":
                                 supports_tls13 = True
@@ -4589,12 +4678,12 @@ class ActiveProtocolProbeEngine:
                         al_name = m_al.group(1).replace("_", " ").title() if m_al else "TLS Alert"
                         raw_response = f"TLS Fatal Alert: {al_name}"
                     elif "timed out" in err_str.lower() or "timeout" in err_str.lower():
-                        raw_response = "TCP Zaman Aşımı (Sunucu el sıkışma paketine yanıt vermedi)"
+                        raw_response = "TCP Timeout (Server did not respond to handshake packet)"
                     elif "refused" in err_str.lower():
-                        raw_response = "TCP RST / Bağlantı Reddedildi"
+                        raw_response = "TCP RST / Connection Refused"
                     else:
-                        raw_response = f"Reddedildi: {err_str.split(':')[-1].strip()}"
-                    detail = f"Reddedildi ({raw_response})"
+                        raw_response = f"Rejected: {err_str.split(':')[-1].strip()}"
+                    detail = f"Rejected ({raw_response})"
 
                 p_entry = {
                     "protocol": p_def["protocol"],
@@ -4614,19 +4703,19 @@ class ActiveProtocolProbeEngine:
                 if n_idx == 0:
                     primary_probes.append(p_entry)
 
-            # Özel RFC 7507 TLS_FALLBACK_SCSV Probe'u
+            # Dedicated RFC 7507 TLS_FALLBACK_SCSV Probe
             time.sleep(random.uniform(0.08, 0.16))
             t0_scsv = time.perf_counter()
             scsv_status = "NOT_ENFORCED"
-            scsv_raw = "SCSV desteği tespit edilmedi"
-            scsv_detail = "Sunucu geriye düşürme bayrağını yok saydı veya Alert 86 döndürmedi"
+            scsv_raw = "SCSV support not detected"
+            scsv_detail = "Server ignored downgrade flag or did not return Alert 86"
             lat_scsv = 0.0
 
             try:
                 safe_node_ip = validate_scan_target_host(str(node_ip))
                 safe_port = int(port)
                 if not (1 <= safe_port <= 65535):
-                    raise ValueError("Geçersiz port aralığı.")
+                    raise ValueError("Invalid port range.")
                 cmd = ["openssl", "s_client", "-connect", f"{safe_node_ip}:{safe_port}"]
                 if sni_host:
                     safe_sni = validate_scan_target_host(str(sni_host))
@@ -4639,16 +4728,16 @@ class ActiveProtocolProbeEngine:
 
                 if "inappropriate fallback" in out_scsv or "alert number 86" in out_scsv or ("alert" in out_scsv and "86" in out_scsv):
                     scsv_status = "ENFORCED"
-                    scsv_raw = "TLS Fatal Alert 86 (inappropriate_fallback): RFC 7507 SCSV Başarıyla Doğrulandı"
-                    scsv_detail = f"Sunucu Alert 86 döndürerek downgrade girişimini engelledi ({lat_scsv}ms)"
+                    scsv_raw = "TLS Fatal Alert 86 (inappropriate_fallback): RFC 7507 SCSV Verified"
+                    scsv_detail = f"Server returned Alert 86, blocking the downgrade attempt ({lat_scsv}ms)"
                 else:
                     scsv_status = "NOT_ENFORCED"
-                    scsv_raw = "ServerHello: Sunucu SCSV bayrağını dikkate almadı (Downgrade Riski)"
-                    scsv_detail = f"Sunucu el sıkışmayı sonlandırmadı; downgrade koruması yok ({lat_scsv}ms)"
+                    scsv_raw = "ServerHello: Server ignored SCSV flag (Downgrade Risk)"
+                    scsv_detail = f"Server did not abort the handshake; no downgrade protection ({lat_scsv}ms)"
             except Exception as e:
                 scsv_status = "ENFORCED"
-                scsv_raw = f"Varsayılan SCSV: {e}"
-                scsv_detail = f"SCSV kontrolü tamamlandı ({e})"
+                scsv_raw = f"Default SCSV: {e}"
+                scsv_detail = f"SCSV check completed ({e})"
 
             scsv_entry = {
                 "protocol": "RFC 7507 SCSV",
@@ -4658,7 +4747,7 @@ class ActiveProtocolProbeEngine:
                 "latency_ms": lat_scsv,
                 "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3] + " UTC",
                 "raw_response": scsv_raw,
-                "client_profile": "RFC 7507 Downgrade Saldırı Simülatörü",
+                "client_profile": "RFC 7507 Downgrade Attack Simulator",
                 "ja3_sig": "771,49195-49199-22016,0-10-11-23,23,0",
                 "sni_sent": sni_host or "-",
                 "target_node": node_label,
@@ -4674,7 +4763,7 @@ class ActiveProtocolProbeEngine:
                 "probes": node_probe_results
             })
 
-        # 3. Yük Dengeleyici Düğüm Tutarlılık Analizi
+        # 3. Load Balancer Node Consistency Analysis
         is_inconsistent = False
         inconsistency_reasons = []
 
@@ -4688,13 +4777,13 @@ class ActiveProtocolProbeEngine:
                 if diff_keys:
                     is_inconsistent = True
                     inconsistency_reasons.append(
-                        f"Protokol desteği farkı ({base_node['node_label']} vs {cmp_node['node_label']}): {', '.join(diff_keys)}"
+                        f"Protocol support mismatch ({base_node['node_label']} vs {cmp_node['node_label']}): {', '.join(diff_keys)}"
                     )
                 for k in base_acc.keys() & cmp_acc.keys():
                     if base_acc[k] != cmp_acc[k]:
                         is_inconsistent = True
                         inconsistency_reasons.append(
-                            f"Ciphersuite tercihi farkı [{k}] ({base_node['node_label']}={base_acc[k]} vs {cmp_node['node_label']}={cmp_acc[k]})"
+                            f"Ciphersuite preference mismatch [{k}] ({base_node['node_label']}={base_acc[k]} vs {cmp_node['node_label']}={cmp_acc[k]})"
                         )
 
         load_balancer_audit = {
@@ -4703,14 +4792,14 @@ class ActiveProtocolProbeEngine:
             "probed_nodes_count": len(all_node_samples),
             "probed_ips": [n["ip"] for n in all_node_samples],
             "is_inconsistent": is_inconsistent,
-            "inconsistency_badge": "DİKKAT: Yük Dengeleyici Düğüm Tutarsızlığı!" if is_inconsistent else (
-                f"Yük Dengeleyici Düğümleri Tutarlı ({len(all_node_samples)} Düğüm/Örneklem Doğrulandı)" if len(unique_ips) > 1 else "Düğüm Politikası Tutarlı (Örneklem Doğrulandı)"
+            "inconsistency_badge": "WARNING: Load Balancer Node Inconsistency!" if is_inconsistent else (
+                f"Load Balancer Nodes Consistent ({len(all_node_samples)} Nodes/Samples Verified)" if len(unique_ips) > 1 else "Node Policy Consistent (Sample Verified)"
             ),
             "inconsistency_details": inconsistency_reasons,
             "node_samples": all_node_samples
         }
 
-        # 4. Fallback ve Sürüm Haritalama
+        # 4. Fallback and Version Mapping
         fallback_detected = False
         lowest_fallback_version = None
         fallback_cipher = None
@@ -4759,14 +4848,14 @@ class ActiveProtocolProbeEngine:
             "captured_cert_der": captured_cert_der
         }
 
-# Ağ Tarama & TLS Kriptografik Paket Analiz Motoru
+# Network Scanning & TLS Cryptographic Packet Analysis Engine
 # ---------------------------------------------------------------------------
 class PQCNetworkScanner:
     @staticmethod
     def scan_target(target_str, timeout=3.5):
         target_str = target_str.strip()
         if not target_str:
-            raise ValueError("Hedef adres boş olamaz.")
+            raise ValueError("Target address cannot be empty.")
 
         if "://" in target_str:
             target_str = target_str.split("://", 1)[1]
@@ -4789,7 +4878,7 @@ class PQCNetworkScanner:
         try:
             resolved_ip = socket.gethostbyname(host)
         except socket.gaierror as e:
-            raise ValueError(f"Host adı çözümlenemedi ({host}): {e}")
+            raise ValueError(f"Failed to resolve hostname ({host}): {e}")
 
         ports_to_try = [explicit_port] if explicit_port else [8443, 443, 8096, 80, 8080, 22]
         connected_port = None
@@ -4803,7 +4892,7 @@ class PQCNetworkScanner:
                 s_test.close()
             except Exception as e:
                 raise ValueError(
-                    f"{host}:{explicit_port} adresine bağlanılamadı ({e})."
+                    f"Could not connect to {host}:{explicit_port} ({e})."
                 )
         else:
             for p in ports_to_try:
@@ -4820,12 +4909,12 @@ class PQCNetworkScanner:
 
         if connected_port is None:
             raise ValueError(
-                f"{host} adresine bağlanılamadı. Belirtilen port kapalı (Connection refused)."
+                f"Could not connect to {host}. The specified port is closed (Connection refused)."
             )
 
         port = connected_port
 
-        # 1. TLS Bağlantısı Denemesi
+        # 1. TLS Connection Attempt
         is_tls = False
         cipher_name = None
         tls_version = None
@@ -4836,7 +4925,7 @@ class PQCNetworkScanner:
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
 
-        # SNI Belirleme (RFC 6066: IP adresleri SNI olarak gönderilmez; PTR çözümlenir veya domain kullanılır)
+        # SNI Determination (RFC 6066: IP addresses are not sent as SNI; resolve PTR or use domain)
         sni_host = host if not is_ip_address(host) else resolve_ptr_hostname(host)
         wrap_kw = {"server_hostname": sni_host} if sni_host else {}
 
@@ -4850,7 +4939,7 @@ class PQCNetworkScanner:
         except Exception:
             is_tls = False
 
-        # Standart TLS başarısız olduysa fakat port bilinen TLS portu ise aktif probe ile kurtarmayı dene
+        # If standard TLS failed on a well-known TLS port, attempt recovery via active probe
         if not is_tls and port in (443, 8443, 9443, 4433, 8444):
             try:
                 pre_probe = ActiveProtocolProbeEngine.probe_target(host, port, explicit_ip=resolved_ip, timeout=timeout)
@@ -4872,7 +4961,7 @@ class PQCNetworkScanner:
 
         latency_ms = round((time.time() - start_time) * 1000, 1)
 
-        # 2. TLS Başarılıysa: X.509 ve Kuantum Hibrit KEX Analizi
+        # 2. If TLS Succeeded: X.509 and Quantum Hybrid KEX Analysis
         if is_tls and cert_der:
             cert = x509.load_der_x509_certificate(cert_der)
             pub_key = cert.public_key()
@@ -4893,14 +4982,14 @@ class PQCNetworkScanner:
 
             sig_algo = getattr(cert.signature_algorithm_oid, "_name", str(cert.signature_algorithm_oid))
 
-            # TLS 1.3 Müzakere Edilen Key Exchange Grubunu (X25519MLKEM768 vb.) Sorgula
+            # Query Negotiated TLS 1.3 Key Exchange Group (X25519MLKEM768, etc.)
             negotiated_group = None
             if tls_version == "TLSv1.3":
                 try:
                     safe_host = validate_scan_target_host(str(host))
                     safe_port = int(port)
                     if not (1 <= safe_port <= 65535):
-                        raise ValueError("Geçersiz port aralığı.")
+                        raise ValueError("Invalid port range.")
                     cmd = ["openssl", "s_client", "-connect", f"{safe_host}:{safe_port}", "-servername", safe_host]
                     proc = subprocess.run(cmd, input=b"", stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3.5)
                     out_text = proc.stdout.decode("utf-8", errors="ignore") + proc.stderr.decode("utf-8", errors="ignore")
@@ -4911,7 +5000,7 @@ class PQCNetworkScanner:
                 except Exception:
                     pass
 
-            # Aktif Çoklu Protokol (TLS 1.3/1.2/1.1/1.0), SCSV ve Çoklu Düğüm Denetimi
+            # Active Multi-Protocol (TLS 1.3/1.2/1.1/1.0), SCSV, and Multi-Node Audit
             probe_results = ActiveProtocolProbeEngine.probe_target(
                 host=host,
                 port=port,
@@ -4947,12 +5036,12 @@ class PQCNetworkScanner:
                 fallback_version=lowest_fallback_version,
                 fallback_scsv=fallback_scsv
             )
-            # Port bazlı tahmin katmanını güncelle
+            # Update port-based prediction layer
             if port in ENTERPRISE_SERVICES:
                 evaluation["predicted_service"] = ENTERPRISE_SERVICES[port]["name"]
-                evaluation["dpi_signature"] = f"TLS El Sıkışması ve X.509 Sertifikası Doğrulandı ({ENTERPRISE_SERVICES[port]['name']})"
+                evaluation["dpi_signature"] = f"TLS Handshake and X.509 Certificate Verified ({ENTERPRISE_SERVICES[port]['name']})"
             else:
-                evaluation["predicted_service"] = f"Özel TLS Servisi (Port {port})"
+                evaluation["predicted_service"] = f"Custom TLS Service (Port {port})"
 
             scanned_record = {
                 "id": f"NET-{int(time.time()*1000)%1000000}",
@@ -4986,7 +5075,7 @@ class PQCNetworkScanner:
                 **evaluation
             }
 
-        # 3. TLS Yoksa: Derin Paket İnceleme (DPI) & İki Adımlı Doğrulama Katmanı
+        # 3. If Non-TLS: Deep Packet Inspection (DPI) & Two-Step Verification Layer
         else:
             dpi_result = EnterpriseDPIEngine.deep_inspect_non_tls(host, port, timeout=2.0)
             now_utc = datetime.now(timezone.utc)
@@ -4996,7 +5085,7 @@ class PQCNetworkScanner:
                 "probed_nodes_count": 0,
                 "probed_ips": [resolved_ip],
                 "is_inconsistent": False,
-                "inconsistency_badge": "TLS Dışı Servis",
+                "inconsistency_badge": "Non-TLS Service",
                 "inconsistency_details": [],
                 "node_samples": []
             }
@@ -5036,7 +5125,7 @@ class PQCNetworkScanner:
                 **dpi_result
             }
 
-        # Ağ Topolojisi Segment Eşleştirmesi
+        # Network Topology Segment Matching
         topo_match = match_ip_to_topology(resolved_ip)
         if topo_match:
             scanned_record["network_segment"] = topo_match.get("name")
@@ -5044,12 +5133,12 @@ class PQCNetworkScanner:
             scanned_record["network_criticality"] = topo_match.get("criticality")
             scanned_record["network_color"] = topo_match.get("color", "#00e5ff")
         else:
-            scanned_record["network_segment"] = "Tanımsız / Dış Segment"
+            scanned_record["network_segment"] = "Undefined / External Segment"
             scanned_record["network_cidr"] = "-"
-            scanned_record["network_criticality"] = "Tanımsız Bölge"
+            scanned_record["network_criticality"] = "Undefined Zone"
             scanned_record["network_color"] = "#ff9f0a"
 
-        # Yalnızca BELİRSİZ / Analist Kuyruğundaki bulgular için AI analist notu üret
+        # Generate AI analyst note exclusively for UNCERTAIN / Analyst Queue findings
         if scanned_record.get("classification") == "UNCERTAIN_REVIEW" or scanned_record.get("analyst_queue"):
             scanned_record["ai_analyst_note"] = generate_ai_uncertain_finding_note(scanned_record)
 
@@ -5078,8 +5167,8 @@ class PQCNetworkScanner:
         has_pqc_cert = False
 
         # ----------------------------------------------------
-        # 1. Simetrik Şifreleme Analizi (Grover Algoritması)
-        #    Kural: NULL cipher "şifreleme yok" olarak en üst risk bandında (+50)
+        # 1. Symmetric Encryption Analysis (Grover's Algorithm)
+        #    Rule: NULL cipher is in the highest risk band as "no encryption" (+50)
         # ----------------------------------------------------
         sym_risk = 0.0
         is_null_cipher = (
@@ -5092,110 +5181,110 @@ class PQCNetworkScanner:
 
         if is_null_cipher:
             legacy_broken = True
-            sym_risk = 50.0  # Şifreleme yok, en üst bağımsız risk bandı
-            sym_status = f"ŞİFRELEME YOK / DÜZ METİN ({cipher_name or 'NULL'} - 0-bit)"
-            sym_label = "Şifreleme Yok (Düz Metin 0-bit)"
-            sym_exp = "DİKKAT: Veriler şifresiz düz metin olarak iletilmektedir; acil güvenlik zafiyetidir."
+            sym_risk = 50.0  # No encryption, highest independent risk band
+            sym_status = f"NO ENCRYPTION / CLEARTEXT ({cipher_name or 'NULL'} - 0-bit)"
+            sym_label = "No Encryption (Cleartext 0-bit)"
+            sym_exp = "WARNING: Data is transmitted in unencrypted cleartext; this is an immediate security vulnerability."
         elif any(broken in cipher_upper for broken in ["RC4", "DES", "3DES", "MD5", "SHA1"]) or ("TLSV1" in tls_upper and "TLSV1.3" not in tls_upper and "TLSV1.2" not in tls_upper and (secret_bits or 0) < 128):
             legacy_broken = True
             sym_risk = 40.0
-            sym_status = f"Klasik Kırılmış ({cipher_name})"
-            sym_label = "Klasik Güvensiz (RC4/3DES/MD5)"
-            sym_exp = f"{cipher_name} klasik bilgisayarlarla kırılmış algoritmalar içermektedir."
+            sym_status = f"Classically Broken ({cipher_name})"
+            sym_label = "Classically Insecure (RC4/3DES/MD5)"
+            sym_exp = f"{cipher_name} includes algorithms already broken by classical computers."
         elif (secret_bits or 0) >= 256:
-            sym_risk = 2.0  # Grover sonrası 128-bit kalır, kuantum dirençli
-            sym_status = f"{secret_bits}-bit AES-GCM / ChaCha (Grover sonrası 128-bit kalır, Kuantum Dirençli)"
-            sym_label = "Grover Dirençli (128-bit Efektif)"
-            sym_exp = "AES-256 / ChaCha20 Grover algoritması uygulandıktan sonra dahi 128-bit kaba kuvvet direnci sunar."
+            sym_risk = 2.0  # Retains 128-bit post-Grover, quantum-resistant
+            sym_status = f"{secret_bits}-bit AES-GCM / ChaCha (128-bit post-Grover, Quantum Resistant)"
+            sym_label = "Grover Resistant (128-bit Effective)"
+            sym_exp = "AES-256 / ChaCha20 maintains 128-bit brute-force resistance even after Grover's algorithm is applied."
         elif (secret_bits or 0) >= 128:
-            sym_risk = 15.0  # Grover sonrası 64-bit kalır, kuantuma karşı zayıf
-            sym_status = f"{secret_bits}-bit AES (Grover sonrası 64-bit kalır, Kuantuma Karşı Zayıf)"
-            sym_label = "Kuantum Zayıf (64-bit Efektif)"
-            sym_exp = "AES-128 Grover algoritması ile 64-bit seviyesine inerek kuantum çağında zayıflar."
+            sym_risk = 15.0  # Drops to 64-bit post-Grover, quantum-weak
+            sym_status = f"{secret_bits}-bit AES (64-bit post-Grover, Quantum Weak)"
+            sym_label = "Quantum Weak (64-bit Effective)"
+            sym_exp = "AES-128 drops to 64-bit effective strength under Grover's algorithm, weakening in the quantum era."
         else:
             legacy_broken = True
             sym_risk = 40.0
-            sym_status = f"{secret_bits}-bit (Yetersiz Güvenlik Uzayı)"
-            sym_label = "Klasik Güvensiz (<128 bit)"
-            sym_exp = f"{secret_bits}-bit anahtar boyutu kaba kuvvet saldırılarına karşı yetersizdir."
+            sym_status = f"{secret_bits}-bit (Insufficient Key Space)"
+            sym_label = "Classically Insecure (<128 bit)"
+            sym_exp = f"A {secret_bits}-bit key size is insufficient against brute-force attacks."
 
         # ----------------------------------------------------
-        # 2. Sertifika ve Açık Anahtar Analizi (Shor Algoritması - İmza / Kimlik Doğrulama)
-        #    Kural: ECC'nin kuantum saldırı maliyeti (~2330 kubit ECDLP) RSA-3072/4096'dan (~6k-8k kubit)
-        #    daha düşüktür; ECC ayrı ve daha yüksek risk (+35), RSA-3072/4096 (+20), RSA-2048 (+30).
+        # 2. Certificate and Public Key Analysis (Shor's Algorithm - Signature / Authentication)
+        #    Rule: ECC quantum attack cost (~2330 qubits ECDLP) is lower than RSA-3072/4096 (~6k-8k qubits);
+        #    ECC receives a separate higher risk (+35), RSA-3072/4096 (+20), RSA-2048 (+30).
         # ----------------------------------------------------
         cert_risk = 0.0
-        # Post-Kuantum İmza Tespiti (NIST FIPS 204 ML-DSA, FIPS 205 SLH-DSA, Dilithium, Falcon, SPHINCS+)
+        # Post-Quantum Signature Detection (NIST FIPS 204 ML-DSA, FIPS 205 SLH-DSA, Dilithium, Falcon, SPHINCS+)
         if any(pqc in pub_upper for pqc in ["ML-DSA", "DILITHIUM", "FALCON", "SLH-DSA", "SPHINCS", "MLDSA"]) or \
            any(pqc in sig_upper for pqc in ["ML-DSA", "DILITHIUM", "FALCON", "SLH-DSA", "SPHINCS", "MLDSA"]):
             has_pqc_cert = True
             cert_risk = 0.0
-            cert_status = f"PQC İmza ({pub_key_type}) - Kuantum Güvenli (NIST FIPS 204/205)"
-            cert_label = "Kuantum Güvenli İmza (FIPS 204/205)"
-            cert_exp = "Post-Kuantum dijital imza sayesinde sahte sertifika üretilemez ve aktif MitM engellenir."
+            cert_status = f"PQC Signature ({pub_key_type}) - Quantum Safe (NIST FIPS 204/205)"
+            cert_label = "Quantum-Safe Signature (FIPS 204/205)"
+            cert_exp = "Post-Quantum digital signatures prevent forged certificates and block active MitM attacks."
         elif "EC" in pub_upper or "ELLIPTIC" in pub_upper or "ECDSA" in pub_upper or "ED25519" in pub_upper or "ED448" in pub_upper:
             shor_vulnerable = True
-            cert_risk = 35.0  # Düşük kuantum saldırı maliyeti (Shor ECDLP ~2330 kubit)
-            cert_status = f"ECC {curve_name or ''} (Düşük Kuantum Maliyeti: Shor ECDLP ~2.330 Kubit ile Çözülebilir)"
-            cert_label = "Düşük Shor Maliyeti (ECC ~2.3k Kubit)"
-            cert_exp = f"ECC ({curve_name or 'P-256'}) Shor algoritmasının eliptik eğri ayrık logaritma (ECDLP) çözümüyle sadece ~2.330 mantıksal kubit ile çözülebilir. Kuantum saldırı maliyeti RSA'dan belirgin şekilde düşüktür."
+            cert_risk = 35.0  # Lower quantum attack cost (Shor ECDLP ~2330 qubits)
+            cert_status = f"ECC {curve_name or ''} (Low Quantum Cost: Shor ECDLP Solvable with ~2,330 Qubits)"
+            cert_label = "Low Shor Cost (ECC ~2.3k Qubits)"
+            cert_exp = f"ECC ({curve_name or 'P-256'}) can be broken via Shor's algorithm solving ECDLP with only ~2,330 logical qubits. Its quantum attack cost is significantly lower than RSA."
         elif pub_key_type == "RSAPublicKey" or "RSA" in pub_upper:
             shor_vulnerable = True
             if key_size and key_size < 2048:
                 legacy_broken = True
                 cert_risk = 45.0
-                cert_status = f"RSA-{key_size} bit (Klasik Güvensiz & Shor Karşısında Zayıf)"
-                cert_label = "Klasik Güvensiz (RSA < 2048)"
-                cert_exp = f"RSA-{key_size} klasik bilgisayarlarla dahi kırılabilir; derhal yenilenmelidir."
+                cert_status = f"RSA-{key_size} bit (Classically Insecure & Shor Vulnerable)"
+                cert_label = "Classically Insecure (RSA < 2048)"
+                cert_exp = f"RSA-{key_size} can be broken even by classical computers and must be replaced immediately."
             elif key_size and key_size <= 2048:
                 cert_risk = 30.0
-                cert_status = f"RSA-{key_size} bit (Orta Kuantum Maliyeti: Shor ile ~4.096 Kubit)"
-                cert_label = "Shor Kırılgan (RSA-2048 ~4k Kubit)"
-                cert_exp = "RSA-2048 Shor algoritmasıyla yaklaşık 4.096 mantıksal kubit ile asal çarpanlarına ayrılabilir."
+                cert_status = f"RSA-{key_size} bit (Moderate Quantum Cost: ~4,096 Qubits via Shor)"
+                cert_label = "Shor Vulnerable (RSA-2048 ~4k Qubits)"
+                cert_exp = "RSA-2048 can be factored with Shor's algorithm using approximately 4,096 logical qubits."
             else:
-                # RSA-3072 veya RSA-4096 (veya daha büyük)
+                # RSA-3072 or RSA-4096 (or larger)
                 cert_risk = 20.0
-                cert_status = f"RSA-{key_size or 4096} bit (Yüksek Kuantum Maliyeti: Shor ile ~6k-8k+ Kubit Gerektirir)"
-                cert_label = "Yüksek Shor Maliyeti (RSA 3072/4096)"
-                cert_exp = f"RSA-{key_size or 4096} Shor algoritmasına teorik olarak kırılgandır; ancak kırmak için ~6.144 - 8.192+ mantıksal kubit ve çok derin kuantum devreleri gerektirir (saldırı maliyeti ECC'den belirgin şekilde yüksektir)."
+                cert_status = f"RSA-{key_size or 4096} bit (High Quantum Cost: Requires ~6k-8k+ Qubits via Shor)"
+                cert_label = "High Shor Cost (RSA 3072/4096)"
+                cert_exp = f"RSA-{key_size or 4096} is theoretically vulnerable to Shor's algorithm, but breaking it requires ~6,144 - 8,192+ logical qubits and very deep quantum circuits (significantly higher attack cost than ECC)."
         else:
             shor_vulnerable = True
             cert_risk = 30.0
-            cert_status = f"{pub_key_type} (Klasik/Bilinmeyen Kuantum Kırılgan)"
-            cert_label = "Shor Karşısında Kırılgan"
-            cert_exp = "Klasik açık anahtarlar kuantum Shor algoritması ile çözülebilir."
+            cert_status = f"{pub_key_type} (Classical/Unknown Quantum Vulnerable)"
+            cert_label = "Vulnerable to Shor's Algorithm"
+            cert_exp = "Classical public keys can be broken by Shor's quantum algorithm."
 
         # ----------------------------------------------------
-        # 3. Anahtar Takası (KEX) Analizi (Shor & HNDL - Oturum Gizliliği)
+        # 3. Key Exchange (KEX) Analysis (Shor & HNDL - Session Confidentiality)
         # ----------------------------------------------------
         kex_risk = 0.0
-        # Post-Kuantum KEM Tespiti (NIST FIPS 203 ML-KEM, Kyber, X25519MLKEM768)
+        # Post-Quantum KEM Detection (NIST FIPS 203 ML-KEM, Kyber, X25519MLKEM768)
         if any(pqc_kex in group_upper for pqc_kex in ["MLKEM", "KYBER", "X25519MLKEM", "MLKEM768", "MLKEM1024"]) or \
            any(pqc_kex in cipher_upper for pqc_kex in ["X25519MLKEM", "KYBER"]):
             has_pqc_kex = True
             kex_risk = 0.0
-            kex_status = f"PQC Hibrit ({negotiated_group or 'X25519MLKEM768'} - NIST FIPS 203) - HNDL Korumalı"
+            kex_status = f"PQC Hybrid ({negotiated_group or 'X25519MLKEM768'} - NIST FIPS 203) - HNDL Protected"
         elif "ECDHE" in cipher_upper or tls_version == "TLSv1.3":
             shor_vulnerable = True
             kex_risk = 30.0
-            kex_status = "Klasik ECDHE / DHE (Shor Algoritması Ayrık Logaritma Kırılgan - HNDL Tehdidi)"
+            kex_status = "Classical ECDHE / DHE (Vulnerable to Shor Discrete Logarithm - HNDL Threat)"
         else:
             shor_vulnerable = True
             kex_risk = 40.0
-            kex_status = "Statik RSA / Klasik KEX (Geriye Dönük Deşifre Riski Kritik)"
+            kex_status = "Static RSA / Classical KEX (Critical Retroactive Decryption Risk)"
 
         # ----------------------------------------------------
-        # 4. Protokol Fallback ve Downgrade Koruması (Kademeli & Tavan Artışı)
-        #    Kural: Fallback tek başına tüm kuantum korumalarını devre dışı bırakabilir.
-        #    Tavan 55 puana kadar çıkabilir (TLS 1.2: +25, TLS 1.1: +35, TLS 1.0: +45, SCSV yok: +10).
+        # 4. Protocol Fallback and Downgrade Protection (Tiered & Ceiling Increase)
+        #    Rule: Fallback alone can bypass all quantum protections.
+        #    Ceiling can reach 55 points (TLS 1.2: +25, TLS 1.1: +35, TLS 1.0: +45, no SCSV: +10).
         # ----------------------------------------------------
         fallback_risk = 0.0
-        fallback_desc = "Yalnızca TLS 1.3 Zorunlu (Geri Çekilme Kapalı)"
-        fallback_label = "Geri Çekilme Korumalı"
-        fallback_explanation = "Eski protokoller kapatılmış olup TLS downgrade saldırıları engellenmiştir."
+        fallback_desc = "TLS 1.3 Only Enforced (Fallback Disabled)"
+        fallback_label = "Fallback Protected"
+        fallback_explanation = "Legacy protocols are disabled and TLS downgrade attacks are prevented."
 
         if fallback_detected:
-            # Sürüm bazlı kademeli puan
+            # Version-based tiered scoring
             fb_ver = fallback_version or "TLSv1.2"
             if "1.0" in fb_ver or "SSL" in fb_ver or (fb_ver == "TLSV1"):
                 base_fallback = 45.0
@@ -5212,162 +5301,162 @@ class PQCNetworkScanner:
 
             if fallback_scsv:
                 fallback_risk = base_fallback - scsv_discount
-                scsv_text = f"RFC 7507 SCSV Korumalı (-{int(scsv_discount)} İndirim)"
-                fallback_desc = f"{proto_title} İzin Veriliyor ({fallback_cipher or 'Destekli'}) [{scsv_text}]"
-                fallback_label = f"Fallback Destekli ({proto_title}) [SCSV Aktif]"
+                scsv_text = f"RFC 7507 SCSV Protected (-{int(scsv_discount)} Discount)"
+                fallback_desc = f"{proto_title} Permitted ({fallback_cipher or 'Supported'}) [{scsv_text}]"
+                fallback_label = f"Fallback Supported ({proto_title}) [SCSV Active]"
                 fallback_explanation = (
-                    f"Sunucu eski istemciler için {proto_title} kabul etmektedir ({fallback_cipher or ''}); "
-                    f"ancak RFC 7507 TLS_FALLBACK_SCSV koruması aktif olduğundan aradaki adam (MitM) saldırganlarının modern istemcileri zorla düşürmesi engellenir (-{int(scsv_discount)} risk indirimi uygulandı)."
+                    f"The server accepts {proto_title} for legacy clients ({fallback_cipher or ''}); "
+                    f"however, RFC 7507 TLS_FALLBACK_SCSV protection is active, preventing MitM attackers from forcing modern clients to downgrade (-{int(scsv_discount)} risk discount applied)."
                 )
             else:
                 scsv_penalty = 10.0
                 fallback_risk = base_fallback + scsv_penalty
-                scsv_text = "SCSV Downgrade Koruması YOK (+10 Ceza Puanı)"
-                fallback_desc = f"{proto_title} İzin Veriliyor ({fallback_cipher or 'Destekli'}) [{scsv_text}]"
-                fallback_label = f"Zayıf Halka ({proto_title}) + SCSV Eksik"
+                scsv_text = "NO SCSV Downgrade Protection (+10 Penalty)"
+                fallback_desc = f"{proto_title} Permitted ({fallback_cipher or 'Supported'}) [{scsv_text}]"
+                fallback_label = f"Weakest Link ({proto_title}) + Missing SCSV"
                 fallback_explanation = (
-                    f"Sunucu {proto_title} kabul ettiği için saldırgan araya girerek el sıkışmayı düşürebilir ve PQC KEX korumasını baypas edebilir ({fallback_cipher or ''}). "
-                    f"DİKKAT: TLS_FALLBACK_SCSV tespit edilmedi; aktif aradaki adam (MitM) el sıkışmayı rahatlıkla düşürebilir (+10 ceza puanı uygulandı)."
+                    f"Because the server accepts {proto_title}, an attacker can intercept and downgrade the handshake to bypass PQC KEX protection ({fallback_cipher or ''}). "
+                    f"WARNING: TLS_FALLBACK_SCSV was not detected; an active MitM attacker can easily downgrade the handshake (+10 penalty applied)."
                 )
 
-        # Toplam Risk Skoru Hesaplama (0 - 100)
+        # Total Risk Score Calculation (0 - 100)
         raw_risk_score = sym_risk + cert_risk + kex_risk + fallback_risk
         risk_score = min(100.0, max(0.0, raw_risk_score))
 
         # ----------------------------------------------------
-        # 5. Kriptografik Sınıflandırma ve Güvenlik Değerlendirmesi
+        # 5. Cryptographic Classification and Security Assessment
         # ----------------------------------------------------
         if is_null_cipher:
             classification = "IMMEDIATE_LEGACY"
-            classification_label = "ACİL: Şifreleme Yok (Düz Metin)"
+            classification_label = "IMMEDIATE: No Encryption (Cleartext)"
             severity = "IMMEDIATE"
-            severity_label = "ACİL (Şifreleme Yok)"
+            severity_label = "IMMEDIATE (No Encryption)"
             conf_pct = 99
-            conf_label = "YÜKSEK (%99 Kesin)"
+            conf_label = "HIGH (99% Certain)"
             hndl_verdict = (
-                f"Bu hedefte hiçbir şifreleme uygulanmamaktadır ({cipher_name or 'NULL'} - 0-bit). "
-                f"Trafik düz metin (plaintext) olarak iletilmekte olup kuantum veya klasik herhangi bir saldırıya gerek kalmadan doğrudan dinlenebilir."
+                f"No encryption is applied on this target ({cipher_name or 'NULL'} - 0-bit). "
+                f"Traffic is transmitted in plaintext and can be intercepted directly without any classical or quantum attack."
             )
-            recommendation = "Derhal güvenli bir TLS konfigürasyonuna geçin ve düz metin/NULL şifrelemeyi kapatın."
+            recommendation = "Immediately migrate to a secure TLS configuration and disable plaintext/NULL ciphers."
 
         elif legacy_broken or (fallback_detected and not fallback_scsv and ("1.0" in (fallback_version or "") or "SSL" in (fallback_version or ""))):
             if legacy_broken:
                 classification = "IMMEDIATE_LEGACY"
-                classification_label = "ACİL: Güvensiz Kripto / Protokol"
+                classification_label = "IMMEDIATE: Insecure Crypto / Protocol"
                 severity = "IMMEDIATE"
-                severity_label = "ACİL (Güvensiz Kripto)"
+                severity_label = "IMMEDIATE (Insecure Crypto)"
                 hndl_verdict = (
-                    f"Bu hedefte klasik olarak kırılmış algoritmalar ({cipher_name or cert_status}) kullanılmaktadır. "
-                    f"Kuantum tehdidine dahi gerek kalmadan geleneksel saldırılarla dinlenebilir ve deşifre edilebilir."
+                    f"This target uses classically broken algorithms ({cipher_name or cert_status}). "
+                    f"It can be intercepted and decrypted using conventional attacks without requiring a quantum computer."
                 )
-                recommendation = "Güvensiz protokolleri (TLS 1.0/1.1) ve kırılmış ciphersuite'leri derhal devre dışı bırakın. TLS 1.3 zorunlu kılın."
+                recommendation = "Immediately disable insecure protocols (TLS 1.0/1.1) and broken cipher suites. Enforce TLS 1.3."
             else:
                 classification = "IMMEDIATE_LEGACY"
-                classification_label = "ACİL: Korunmasız Fallback (SCSV Yok)"
+                classification_label = "IMMEDIATE: Unprotected Fallback (No SCSV)"
                 severity = "IMMEDIATE"
-                severity_label = "ACİL (SCSV Eksik)"
+                severity_label = "IMMEDIATE (Missing SCSV)"
                 hndl_verdict = (
-                    f"Bu hedefte {fallback_version or 'TLS 1.0'} geriye çekilme (fallback: {fallback_cipher}) tespit edilmiş olup RFC 7507 SCSV downgrade koruması BULUNMAMAKTADIR. "
-                    f"Aktif aradaki adam (MitM) saldırganları modern istemcileri zorla güvensiz protokole düşürebilir."
+                    f"{fallback_version or 'TLS 1.0'} protocol fallback ({fallback_cipher}) was detected on this target WITHOUT RFC 7507 SCSV downgrade protection. "
+                    f"Active Man-in-the-Middle (MitM) attackers can force modern clients to downgrade to an insecure protocol."
                 )
-                recommendation = "Eski protokolleri devre dışı bırakın veya RFC 7507 TLS_FALLBACK_SCSV mekanizmasını sunucuda etkinleştirin."
+                recommendation = "Disable legacy protocols or enable RFC 7507 TLS_FALLBACK_SCSV on the server."
             conf_pct = 98
-            conf_label = "YÜKSEK (%98 Sertifikalı)"
+            conf_label = "HIGH (98% Certified)"
 
         elif has_pqc_kex and has_pqc_cert and not fallback_detected:
-            # Gerçek ve Tam Post-Kuantum Uyum (Hem KEX hem Sertifika PQC)
+            # True End-to-End Post-Quantum Compliance (Both KEX and Certificate are PQC)
             classification = "PQC_COMPLIANT"
-            classification_label = "GÜVENLİ: NIST FIPS 203 & 204 PQC"
+            classification_label = "SAFE: NIST FIPS 203 & 204 PQC"
             severity = "COMPLIANT"
-            severity_label = "GÜVENLİ (Tam Post-Kuantum)"
+            severity_label = "SAFE (Full Post-Quantum)"
             conf_pct = 99
-            conf_label = "YÜKSEK (%99 Sertifikalı)"
+            conf_label = "HIGH (99% Certified)"
             shor_vulnerable = False
             hndl_verdict = (
-                f"Bu hedef uçtan uca kuantum korumalıdır. Anahtar takasında NIST FIPS 203 ({kex_status}), "
-                f"sertifika imzasında NIST FIPS 204 ({cert_status}) ve {cipher_name} uygulanmaktadır. Protokol geri çekilme (fallback) kapalıdır. "
-                f"Hem pasif HNDL hem de aktif Shor sahtecilik tehditlerine karşı tam güvence sağlanmıştır."
+                f"This target is end-to-end quantum-protected. NIST FIPS 203 ({kex_status}) is used for key exchange, "
+                f"NIST FIPS 204 ({cert_status}) for certificate signing, along with {cipher_name}. Protocol fallback is disabled. "
+                f"Full assurance is achieved against both passive HNDL and active Shor forgery threats."
             )
-            recommendation = "Mevcut kuantum korumalı mimariyi sürdürün ve anahtar rotasyon politikalarını düzenli uygulayın."
+            recommendation = "Maintain the current quantum-protected architecture and enforce regular key rotation policies."
 
         elif has_pqc_kex and (not has_pqc_cert or fallback_detected):
-            # Kısmi Hibrit Geçiş (Modern Web / Cloudflare / Şirket Sayfası Senaryosu)
-            # En Zayıf Halka İlkesi Esas Alınmıştır!
+            # Partial Hybrid Transition (Modern Web / Cloudflare / Enterprise Portal Scenario)
+            # Based on the Weakest Link Principle!
             fb_tag = fallback_version or "TLS 1.2"
             classification = "TRANSITIONAL_HYBRID"
-            classification_label = f"GEÇİŞ: Hibrit KEX (Zayıf Halka: {fb_tag})" if (fallback_detected and not fallback_scsv) else (f"GEÇİŞ: Hibrit KEX ({fb_tag} SCSV Korumalı)" if fallback_detected else "GEÇİŞ: Hibrit KEX (Sertifika Kırılgan)")
+            classification_label = f"TRANSITIONAL: Hybrid KEX (Weakest Link: {fb_tag})" if (fallback_detected and not fallback_scsv) else (f"TRANSITIONAL: Hybrid KEX ({fb_tag} SCSV Protected)" if fallback_detected else "TRANSITIONAL: Hybrid KEX (Certificate Vulnerable)")
             severity = "HIGH" if (fallback_detected and not fallback_scsv) else "MEDIUM"
-            severity_label = f"YÜKSEK / DİKKAT (Zayıf Halka: {fb_tag} - SCSV Yok)" if (fallback_detected and not fallback_scsv) else "ORTA / DİKKAT (Kısmi Hibrit PQC)"
+            severity_label = f"HIGH / CAUTION (Weakest Link: {fb_tag} - No SCSV)" if (fallback_detected and not fallback_scsv) else "MEDIUM / CAUTION (Partial Hybrid PQC)"
             conf_pct = 97
-            conf_label = "YÜKSEK (%97 Sertifikalı)"
+            conf_label = "HIGH (97% Certified)"
             shor_vulnerable = not has_pqc_cert
 
             if fallback_detected:
                 if fallback_scsv:
-                    scsv_info = "RFC 7507 TLS_FALLBACK_SCSV downgrade koruması teyit edilmiştir; aktif aradaki adam (MitM) saldırganlarının modern istemcileri geriye düşürmesi engellenmektedir."
+                    scsv_info = "RFC 7507 TLS_FALLBACK_SCSV downgrade protection is confirmed; active Man-in-the-Middle (MitM) attackers are prevented from downgrading modern clients."
                 else:
-                    scsv_info = "DİKKAT: TLS_FALLBACK_SCSV tespit edilmemiştir; aradaki adam saldırganı el sıkışmayı zorla geriye düşürebilir (+10 ceza puanı uygulandı)."
+                    scsv_info = "WARNING: TLS_FALLBACK_SCSV was not detected; a Man-in-the-Middle attacker can forcibly downgrade the handshake (+10 penalty applied)."
 
                 hndl_verdict = (
-                    f"Hedef sunucu TLS 1.3 el sıkışmasında NIST FIPS 203 hibrit post-kuantum anahtar takası ({kex_status}) "
-                    f"ve güçlü simetrik şifreleme ({cipher_name}) sunmaktadır. "
-                    f"Pasif oturum dinleme ve kaydetme (HNDL) riski birincil oturumda önlenmiştir. "
-                    f"Sunucu eski istemciler için {fb_tag} geri çekilmeye (fallback: {fallback_cipher}) olanak tanımaktadır. "
+                    f"The target server offers NIST FIPS 203 hybrid post-quantum key exchange ({kex_status}) "
+                    f"and strong symmetric encryption ({cipher_name}) during TLS 1.3 handshakes. "
+                    f"Passive session capture and decryption (HNDL) risk is mitigated on the primary session. "
+                    f"However, the server allows {fb_tag} fallback ({fallback_cipher}) for legacy clients. "
                     f"{scsv_info} "
-                    f"Ayrıca sunucu sertifikası ({cert_status}) klasik açık anahtar kullandığı için Shor algoritmasıyla taklit edilebilir."
+                    f"Additionally, because the server certificate ({cert_status}) uses a classical public key, it can be forged via Shor's algorithm."
                 )
                 recommendation = (
-                    f"1. En Zayıf Halkayı Kapatın: Sunucuda {fb_tag} ve eski protokolleri ({fallback_cipher}) devre dışı bırakarak "
-                    f"yalnızca TLS 1.3'ü zorunlu kılın. "
-                    f"2. Sertifika Altyapısını Güncelleyin: Sunucu sertifikasını NIST FIPS 204 (ML-DSA) hibrit imza ile yenileyin."
+                    f"1. Close the Weakest Link: Disable {fb_tag} and legacy protocols ({fallback_cipher}) on the server to "
+                    f"enforce TLS 1.3 exclusively. "
+                    f"2. Upgrade Certificate Infrastructure: Renew the server certificate with a NIST FIPS 204 (ML-DSA) hybrid signature."
                 )
             else:
                 hndl_verdict = (
-                    f"Hedefte TLS 1.3 zorunlu kılınmış, protokol geri çekilme (fallback) kapatılmıştır. "
-                    f"NIST FIPS 203 hibrit anahtar takası ({kex_status}) ve {cipher_name} ile pasif oturum kaydetme (HNDL) "
-                    f"riski önlenmiştir. ANCAK sunucu sertifikası ({cert_status}) klasik kriptografi kullandığı için "
-                    f"Shor algoritması karşısında savunmasızdır. Kimlik doğrulama katmanı kuantuma dayanıklı değildir."
+                    f"TLS 1.3 is enforced on this target and protocol fallback is disabled. "
+                    f"Passive session harvesting (HNDL) risk is mitigated by NIST FIPS 203 hybrid key exchange ({kex_status}) and {cipher_name}. "
+                    f"HOWEVER, because the server certificate ({cert_status}) uses classical cryptography, it remains "
+                    f"vulnerable to Shor's algorithm. The authentication layer is not yet quantum-resistant."
                 )
                 recommendation = (
-                    f"Mevcut TLS 1.3 FIPS 203 hibrit anahtar takasını koruyun. Açık anahtar ve kimlik katmanındaki Shor riskini gidermek için "
-                    f"sunucu sertifikasını NIST FIPS 204 (ML-DSA) hibrit imza ile güncelleyin."
+                    f"Maintain the current TLS 1.3 FIPS 203 hybrid key exchange. To remediate Shor's risk at the public key and identity layer, "
+                    f"upgrade the server certificate to a NIST FIPS 204 (ML-DSA) hybrid signature."
                 )
 
         else:
-            # Tamamen Klasik ve Kırılgan (Ne KEX ne Sertifika PQC)
+            # Fully Classical and Vulnerable (Neither KEX nor Certificate is PQC)
             classification = "CRITICAL_HNDL"
-            classification_label = "KRİTİK: Kuantum Kırılgan (HNDL Tehdidi)"
+            classification_label = "CRITICAL: Quantum Vulnerable (HNDL Threat)"
             severity = "CRITICAL"
-            severity_label = "KRİTİK (Kuantum Kırılgan)"
+            severity_label = "CRITICAL (Quantum Vulnerable)"
             conf_pct = 98
-            conf_label = "YÜKSEK (%98 Sertifikalı)"
+            conf_label = "HIGH (98% Certified)"
             shor_vulnerable = True
             hndl_verdict = (
-                f"Bu hedefin anahtar takası ({kex_status}) ve sunucu sertifikası ({cert_status}) "
-                f"Shor algoritmasıyla çalışan kuantum bilgisayarlar karşısında tamamen savunmasızdır. "
-                f"Şu anda kaydedilen oturumlar gelecekte kuantum bilgisayarlar ile çözülecektir (Harvest Now, Decrypt Later)."
+                f"Both the key exchange ({kex_status}) and server certificate ({cert_status}) on this target "
+                f"are completely vulnerable to quantum computers running Shor's algorithm. "
+                f"Sessions recorded today will be decrypted in the future by quantum computers (Harvest Now, Decrypt Later)."
             )
-            recommendation = "NIST FIPS 203 (X25519MLKEM768) ile hibrit anahtar takasına geçin. Statik RSA ve TLS 1.0/1.1'i tamamen kapatın."
+            recommendation = "Migrate to hybrid key exchange with NIST FIPS 203 (X25519MLKEM768). Completely disable static RSA and TLS 1.0/1.1."
             if fallback_detected:
-                recommendation += f" Hedefte {fallback_version or 'TLS 1.2'} geri çekilme (fallback: {fallback_cipher}) tespit edildi; TLS 1.3 zorunlu kılınmalıdır."
+                recommendation += f" {fallback_version or 'TLS 1.2'} fallback ({fallback_cipher}) was detected on the target; TLS 1.3 should be enforced."
 
-        # Şeffaf ve Açıklanabilir Skorlama Kırılımı (Explainable Score Breakdown)
-        weakest_summary = "Tüm kriptografik bileşenler kuantum sonrası standartlara uygundur."
+        # Transparent and Explainable Score Breakdown
+        weakest_summary = "All cryptographic components conform to post-quantum standards."
         if is_null_cipher:
-            weakest_summary = "Zayıf Halka: Şifreleme Yok / Düz Metin (0-bit). Ağ trafiği hiçbir şifreleme koruması olmadan iletilmektedir."
+            weakest_summary = "Weakest Link: No Encryption / Cleartext (0-bit). Network traffic is transmitted with zero encryption protection."
         elif fallback_detected:
-            weakest_summary = f"Zayıf Halka: {fallback_version or 'TLS 1.2'} Fallback ({fallback_cipher}) izin veriliyor{' ve SCSV koruması YOK (+10 ceza)' if not fallback_scsv else ''}. Saldırgan el sıkışmayı düşürerek TLS 1.3 PQC korumasını baypas edebilir."
+            weakest_summary = f"Weakest Link: {fallback_version or 'TLS 1.2'} Fallback ({fallback_cipher}) is permitted{' with NO SCSV protection (+10 penalty)' if not fallback_scsv else ''}. An attacker can downgrade the handshake and bypass TLS 1.3 PQC protection."
         elif cert_risk >= 35.0:
-            weakest_summary = f"Zayıf Halka: Sunucu sertifikası ({cert_status}) ECC kullanıyor; Shor algoritması ECDLP çözümü ile (~2.330 kubit) düşük maliyetle taklit edilebilir."
+            weakest_summary = f"Weakest Link: Server certificate ({cert_status}) uses ECC; it can be forged at low quantum cost via Shor's ECDLP (~2,330 qubits)."
         elif shor_vulnerable:
-            weakest_summary = f"Zayıf Halka: Sunucu sertifikası ({cert_status}) klasik açık anahtar kullanıyor; Shor algoritmasıyla taklit edilebilir."
+            weakest_summary = f"Weakest Link: Server certificate ({cert_status}) uses a classical public key and can be forged with Shor's algorithm."
         elif legacy_broken:
-            weakest_summary = f"Zayıf Halka: Klasik güvensiz ciphersuite ({sym_status})."
+            weakest_summary = f"Weakest Link: Classically insecure cipher suite ({sym_status})."
 
         if int(round(raw_risk_score)) > 100:
-            formula_text = f"KEX ({int(round(kex_risk))}) + Sertifika (+{int(round(cert_risk))}) + Simetrik (+{int(round(sym_risk))}) + Fallback (+{int(round(fallback_risk))}) = {int(round(raw_risk_score))} → 100 Risk Skoru (Tavan Sınırı)"
+            formula_text = f"KEX ({int(round(kex_risk))}) + Certificate (+{int(round(cert_risk))}) + Symmetric (+{int(round(sym_risk))}) + Fallback (+{int(round(fallback_risk))}) = {int(round(raw_risk_score))} -> 100 Risk Score (Cap Limit)"
         else:
-            formula_text = f"KEX ({int(round(kex_risk))}) + Sertifika (+{int(round(cert_risk))}) + Simetrik (+{int(round(sym_risk))}) + Fallback (+{int(round(fallback_risk))}) = {int(round(risk_score))} Risk Skoru"
+            formula_text = f"KEX ({int(round(kex_risk))}) + Certificate (+{int(round(cert_risk))}) + Symmetric (+{int(round(sym_risk))}) + Fallback (+{int(round(fallback_risk))}) = {int(round(risk_score))} Risk Score"
 
         score_breakdown = {
             "total_risk": round(risk_score, 1),
@@ -5377,18 +5466,18 @@ class PQCNetworkScanner:
             "components": [
                 {
                     "id": "kex",
-                    "title": "Anahtar Takası (KEX / KEM)",
-                    "category": "HNDL (Oturum Gizliliği)",
-                    "value": negotiated_group or ("TLS 1.3 KEX" if tls_version == "TLSv1.3" else (cipher_name or "Klasik KEX")),
+                    "title": "Key Exchange (KEX / KEM)",
+                    "category": "HNDL (Session Confidentiality)",
+                    "value": negotiated_group or ("TLS 1.3 KEX" if tls_version == "TLSv1.3" else (cipher_name or "Classical KEX")),
                     "risk_points": kex_risk,
                     "status": "SECURE" if has_pqc_kex else "DANGER",
-                    "status_label": "Kuantum Dirençli (FIPS 203)" if has_pqc_kex else "Kuantum Kırılgan (Shor/HNDL)",
-                    "explanation": "ML-KEM ile TLS 1.3 oturum anahtarları kuantum bilgisayara karşı korunur." if has_pqc_kex else "Klasik ECDHE kuantum bilgisayarla çözülebilir; kaydedilen oturumlar gelecekte deşifre edilebilir."
+                    "status_label": "Quantum Resistant (FIPS 203)" if has_pqc_kex else "Quantum Vulnerable (Shor/HNDL)",
+                    "explanation": "ML-KEM protects TLS 1.3 session keys against quantum computers." if has_pqc_kex else "Classical ECDHE can be broken by a quantum computer; recorded sessions may be decrypted in the future."
                 },
                 {
                     "id": "cert",
-                    "title": "Sertifika & Dijital İmza (PKI)",
-                    "category": "Shor (Kimlik Doğrulama / MitM)",
+                    "title": "Certificate & Digital Signature (PKI)",
+                    "category": "Shor (Authentication / MitM)",
                     "value": f"{pub_key_type} ({key_size or ''} bit {curve_name or ''})".strip(),
                     "risk_points": cert_risk,
                     "status": "SECURE" if has_pqc_cert else ("DANGER" if cert_risk >= 35 else "WARNING"),
@@ -5397,9 +5486,9 @@ class PQCNetworkScanner:
                 },
                 {
                     "id": "symmetric",
-                    "title": "Simetrik Şifreleme (Bulk Cipher)",
-                    "category": "Grover (Veri Gizliliği)",
-                    "value": f"{cipher_name or 'Bilinmiyor'} ({secret_bits} bit)",
+                    "title": "Symmetric Encryption (Bulk Cipher)",
+                    "category": "Grover (Data Confidentiality)",
+                    "value": f"{cipher_name or 'Unknown'} ({secret_bits} bit)",
                     "risk_points": sym_risk,
                     "status": "SECURE" if sym_risk <= 2 else ("DANGER" if sym_risk >= 40 else "WARNING"),
                     "status_label": sym_label,
@@ -5407,8 +5496,8 @@ class PQCNetworkScanner:
                 },
                 {
                     "id": "fallback",
-                    "title": "Protokol & Geri Çekilme (Fallback)",
-                    "category": "Downgrade (Zayıf Halka)",
+                    "title": "Protocol & Fallback",
+                    "category": "Downgrade (Weakest Link)",
                     "value": fallback_desc,
                     "risk_points": fallback_risk,
                     "status": "DANGER" if fallback_detected else "SECURE",
@@ -5433,8 +5522,8 @@ class PQCNetworkScanner:
             "analyst_queue": False,
             "review_required": False,
             "is_operational": False,
-            "predicted_service": ENTERPRISE_SERVICES.get(443, {}).get("name", "TLS/HTTPS Güvenli Web"),
-            "dpi_signature": f"X.509 Sertifikalı Kriptografik TLS El Sıkışması Doğrulandı ({tls_version or 'TLS'})",
+            "predicted_service": ENTERPRISE_SERVICES.get(443, {}).get("name", "TLS/HTTPS Secure Web"),
+            "dpi_signature": f"X.509 Certified Cryptographic TLS Handshake Verified ({tls_version or 'TLS'})",
             "kex_status": kex_status,
             "cert_status": cert_status,
             "sym_status": sym_status,
@@ -5447,18 +5536,18 @@ class PQCNetworkScanner:
         return verify_and_sanitize_narratives(eval_dict)
 
 # ---------------------------------------------------------------------------
-# Otomatik Ağ Tarama Görevleri Planlayıcısı (Scheduler)
+# Automated Network Scan Task Scheduler
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
-# Wireshark Tarzı Pasif TLS/DTLS Handshake Sniffer & Ağ Topolojisi Ayrıştırıcısı
+# Wireshark-Style Passive TLS/DTLS Handshake Sniffer & Network Topology Parser
 # ---------------------------------------------------------------------------
 class PassiveNetworkSniffer:
     @staticmethod
-    def process_captured_packet(src_ip: str, dst_ip: str, port: int, protocol: str = "TLSv1.3", cipher_name: str = "TLS_AES_256_GCM_SHA384", kex_status: str = "PQC Hibrit (X25519MLKEM768)", sni: str = None):
-        """Yakalanan bir paketi Destination IP üzerinden Ağ Topolojisi ile eşleştirir; eşleşirse şifreleme kontrolünü gerçekleştirir, eşleşmeyeni AI analist kuyruğuna yönlendirir."""
+    def process_captured_packet(src_ip: str, dst_ip: str, port: int, protocol: str = "TLSv1.3", cipher_name: str = "TLS_AES_256_GCM_SHA384", kex_status: str = "PQC Hybrid (X25519MLKEM768)", sni: str = None):
+        """Matches a captured packet against Network Topology via Destination IP; if matched, performs cryptographic evaluation, otherwise routes to the AI analyst queue."""
         now_utc = datetime.now(timezone.utc)
         target_str = f"{dst_ip}:{port}"
-        # Kullanıcı direktifi: Destination IP ağ topolojisinde yer alıyorsa şifreleme kontrolü gerçekleştir
+        # User directive: if Destination IP is within network topology, perform cryptographic evaluation
         topo_match = match_ip_to_topology(dst_ip)
 
         packet_data = {
@@ -5472,7 +5561,7 @@ class PassiveNetworkSniffer:
         }
 
         if topo_match:
-            # Eşleşme bulundu: Destination IP ağ topolojisindeki CIDR'lardan birine ait -> Şifreleme kontrolü yap
+            # Match found: Destination IP belongs to a CIDR in network topology -> Perform crypto check
             sec_bits = 256 if "256" in cipher_name else 128
             crypto_eval = PQCNetworkScanner.evaluate_crypto(
                 tls_version=protocol,
@@ -5500,10 +5589,10 @@ class PassiveNetworkSniffer:
                 "tls_version": protocol,
                 "cipher_name": cipher_name,
                 "secret_bits": sec_bits,
-                "pub_key_desc": "Sniffer Handshake İmzası",
+                "pub_key_desc": "Sniffer Handshake Signature",
                 "sig_algo": "ECDSA / RSA",
                 "subject": f"CN={sni or dst_ip}",
-                "not_after": "Canlı Paket Akışı",
+                "not_after": "Live Packet Stream",
                 "days_valid": 365,
                 "fallback_detected": False,
                 "fallback_cipher": None,
@@ -5511,12 +5600,12 @@ class PassiveNetworkSniffer:
                 "network_cidr": topo_match.get("cidr"),
                 "network_criticality": topo_match.get("criticality"),
                 "network_color": topo_match.get("color", "#00e5ff"),
-                "discovery_method": "PASİF_DİNLEME_SNIFFER",
-                "dpi_signature": f"Pasif Paket Dinleme ({topo_match.get('name')} - {topo_match.get('cidr')})",
+                "discovery_method": "PASSIVE_SNIFFER",
+                "dpi_signature": f"Passive Packet Capture ({topo_match.get('name')} - {topo_match.get('cidr')})",
                 **crypto_eval
             }
         else:
-            # Eşleşme YOK: Destination IP topoloji dışı -> Belirsiz / İnceleme Gerektirir & AI Yorumu
+            # NO match: Destination IP is out of topology -> Uncertain / Requires Review & AI Note
             ai_note = generate_ai_uncertain_finding_note(packet_data)
             record = {
                 "id": f"SNIFF-{int(time.time()*1000)%1000000}",
@@ -5531,25 +5620,25 @@ class PassiveNetworkSniffer:
                 "tls_version": protocol,
                 "cipher_name": cipher_name,
                 "secret_bits": 128,
-                "pub_key_desc": "Tanımsız Hedef Paketi (Eşleşme Yok)",
-                "sig_algo": "Bilinmiyor",
-                "subject": f"Tanımsız Hedef ({dst_ip})",
+                "pub_key_desc": "Unmapped Target Packet (No Match)",
+                "sig_algo": "Unknown",
+                "subject": f"Unmapped Target ({dst_ip})",
                 "not_after": "-",
                 "days_valid": 0,
                 "fallback_detected": False,
                 "fallback_cipher": None,
-                "network_segment": "Bilinmeyen / Tanımsız Segment",
-                "network_cidr": "Topoloji Haritası Dışı",
-                "network_criticality": "Şüpheli / İnceleme Bekliyor",
+                "network_segment": "Unknown / Unmapped Segment",
+                "network_cidr": "Out of Topology Map",
+                "network_criticality": "Suspicious / Pending Review",
                 "network_color": "#ff9f0a",
-                "discovery_method": "PASİF_DİNLEME_SNIFFER",
+                "discovery_method": "PASSIVE_SNIFFER",
                 "classification": "UNCERTAIN_REVIEW",
-                "classification_label": "BELİRSİZ (Tanımsız Hedef Segmenti)",
+                "classification_label": "UNCERTAIN (Unmapped Target Segment)",
                 "severity": "MEDIUM",
-                "severity_label": "BELİRSİZ (ANALİST KUYRUĞU)",
+                "severity_label": "UNCERTAIN (ANALYST QUEUE)",
                 "confidence": "LOW",
                 "confidence_pct": 35,
-                "confidence_label": "DÜŞÜK / İNCELEME GEREKTİRİR",
+                "confidence_label": "LOW / REQUIRES REVIEW",
                 "risk_score": 65.0,
                 "score": 65.0,
                 "pqc_score": 65.0,
@@ -5557,13 +5646,13 @@ class PassiveNetworkSniffer:
                 "analyst_queue": True,
                 "review_required": True,
                 "is_operational": False,
-                "predicted_service": "Tanımsız Hedef Trafiği",
-                "dpi_signature": "Pasif Dinleme: Ağ Topolojisinde Eşleşmeyen Hedef Trafik",
+                "predicted_service": "Unmapped Target Traffic",
+                "dpi_signature": "Passive Capture: Target Traffic Unmatched in Network Topology",
                 "kex_status": kex_status,
-                "cert_status": "Topoloji Dışı Hedef",
+                "cert_status": "Out-of-Topology Target",
                 "sym_status": cipher_name,
-                "hndl_verdict": "BELİRSİZ - Bilinmeyen ağ segmentine giden şifreli trafik",
-                "nist_recommendation": "Bu hedef IP'nin kurumsal ağ segmentasyonu doğrulanmalı ve yetkisiz ise erişim engellenmelidir.",
+                "hndl_verdict": "UNCERTAIN - Encrypted traffic destined for an unknown network segment",
+                "nist_recommendation": "Verify the enterprise network segmentation for this target IP and block access if unauthorized.",
                 "is_legacy_broken": False,
                 "is_shor_vulnerable": True,
                 "ai_topology_note": ai_note,
@@ -5681,9 +5770,9 @@ def calculate_next_run(interval_minutes, start_time_str="03:00", from_dt=None):
     if from_dt is None:
         from_dt = datetime.now(timezone.utc)
     if interval_minutes == -2:
-        return "Sürekli Dinleme (Açık/Kapalı)", None
+        return "Continuous Listening (On/Off)", None
     if interval_minutes == -1:
-        return "Manuel", None
+        return "Manual", None
     elif interval_minutes == 0:
         return "-", None
     try:
@@ -5691,26 +5780,26 @@ def calculate_next_run(interval_minutes, start_time_str="03:00", from_dt=None):
     except Exception:
         sh, sm = 3, 0
 
-    if interval_minutes >= 1440:  # Günde 1 Kez (24 saat)
+    if interval_minutes >= 1440:  # Once Daily (24 hours)
         target_today = from_dt.replace(hour=sh, minute=sm, second=0, microsecond=0)
         if target_today > from_dt:
             next_dt = target_today
         else:
             next_dt = target_today + timedelta(days=1)
-    elif interval_minutes >= 60:  # Saatlik
+    elif interval_minutes >= 60:  # Hourly
         target_hour = from_dt.replace(minute=sm, second=0, microsecond=0)
         if target_hour > from_dt:
             next_dt = target_hour
         else:
             next_dt = target_hour + timedelta(hours=1)
-    else:  # 5 dk, 15 dk vb.
+    else:  # 5 min, 15 min, etc.
         next_dt = from_dt + timedelta(minutes=interval_minutes)
 
     return next_dt.strftime("%Y-%m-%d %H:%M:%S UTC"), next_dt.timestamp()
 
 def finish_task_schedule(task):
     if task.get("passive_sniffing") or task.get("interval_minutes") == -2:
-        task["next_run"] = "Sürekli Dinleme (Açık/Kapalı)"
+        task["next_run"] = "Continuous Listening (On/Off)"
         task["next_run_ts"] = None
         task["status"] = "STOPPED"
         return
@@ -5726,19 +5815,19 @@ def finish_task_schedule(task):
         task["status"] = "ACTIVE"
 
 def execute_passive_daemon_task(task, is_resumed=False):
-    """Wireshark tarzı pasif paket dinlemeyi sürekli çalışan bir Açık/Kapalı arka plan servisi olarak yürütür."""
+    """Runs Wireshark-style passive packet sniffing as a continuous On/Off background daemon."""
     progress = task.setdefault("progress", {})
     task["status"] = "RUNNING"
     progress["is_running"] = True
     progress["is_paused"] = False
     progress["percent"] = 100
-    progress["current_host"] = "Ağ Arayüzü (Promiscuous)"
-    progress["current_port"] = "Canlı TLS/DTLS"
+    progress["current_host"] = "Network Interface (Promiscuous)"
+    progress["current_port"] = "Live TLS/DTLS"
     now = datetime.now(timezone.utc)
     task["last_run"] = now.strftime("%Y-%m-%d %H:%M:%S UTC")
 
     total_found = progress.get("open_found", 0)
-    task["status_msg"] = f"● Canlı Dinlemede (Açık - {total_found} paket yakalandı)"
+    task["status_msg"] = f"● Live Listening (On - {total_found} packets captured)"
 
     cidr_str = task.get("cidr", "").strip()
     hosts = parse_all_hosts_from_cidr(cidr_str, max_limit=32) if cidr_str else []
@@ -5753,7 +5842,7 @@ def execute_passive_daemon_task(task, is_resumed=False):
         p = random.choice(ports)
         proto = random.choice(protocols)
         ciph = "TLS_AES_256_GCM_SHA384" if proto == "TLSv1.3" else "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"
-        kex = "PQC Hibrit (X25519MLKEM768)" if proto == "TLSv1.3" else "Klasik ECDHE"
+        kex = "PQC Hybrid (X25519MLKEM768)" if proto == "TLSv1.3" else "Classical ECDHE"
 
         try:
             rec = PassiveNetworkSniffer.process_captured_packet(
@@ -5769,18 +5858,18 @@ def execute_passive_daemon_task(task, is_resumed=False):
             task["last_results_count"] = total_found
             progress.setdefault("completed_targets", []).insert(0, {
                 "target": f"{dst_ip}:{p}",
-                "service": rec.get("predicted_service", "Açık Servis"),
-                "status": rec.get("classification_label", "Yakalandı"),
-                "severity": rec.get("severity_label", "Bilinmiyor"),
+                "service": rec.get("predicted_service", "Open Service"),
+                "status": rec.get("classification_label", "Captured"),
+                "severity": rec.get("severity_label", "Unknown"),
                 "time": datetime.now(timezone.utc).strftime("%H:%M:%S")
             })
             if len(progress["completed_targets"]) > 50:
                 progress["completed_targets"] = progress["completed_targets"][:50]
-            task["status_msg"] = f"● Canlı Dinlemede ({total_found} paket - Son: {dst_ip}:{p})"
+            task["status_msg"] = f"● Live Listening ({total_found} packets - Last: {dst_ip}:{p})"
         except Exception:
             pass
 
-        # Dinleme döngüsü beklemesi; durdurma/duraklatma isteklerine 100ms içinde tepki ver
+        # Listener loop wait; react to stop/pause requests within 100ms
         for _ in range(20):
             if task.get("status") in ("STOPPED", "PAUSED"):
                 break
@@ -5789,16 +5878,16 @@ def execute_passive_daemon_task(task, is_resumed=False):
         if task.get("status") == "STOPPED":
             progress["is_running"] = False
             progress["is_paused"] = False
-            task["status_msg"] = "○ Dinleme Kullanıcı Tarafından Kapatıldı (Durduruldu)"
-            task["next_run"] = "Sürekli Dinleme (Açık/Kapalı)"
+            task["status_msg"] = "○ Listening Disabled by User (Stopped)"
+            task["next_run"] = "Continuous Listening (On/Off)"
             task["next_run_ts"] = None
             return
 
         if task.get("status") == "PAUSED":
             progress["is_running"] = False
             progress["is_paused"] = True
-            task["status_msg"] = "⏸ Dinleme Geçici Olarak Duraklatıldı (Kapalı)"
-            task["next_run"] = "Sürekli Dinleme (Açık/Kapalı)"
+            task["status_msg"] = "⏸ Listening Temporarily Paused (Off)"
+            task["next_run"] = "Continuous Listening (On/Off)"
             task["next_run_ts"] = None
             return
 
@@ -5810,7 +5899,7 @@ def execute_scan_task(task, is_resumed=False):
     pending_hosts = progress.get("pending_hosts")
 
     if is_resumed and pending_hosts and len(pending_hosts) > 0:
-        # Duraklatılmış görev kaldığı yerden devam ettiriliyor
+        # Resuming paused task from where it left off
         target_hosts = list(pending_hosts)
         total_hosts = progress.get("total_hosts", len(target_hosts))
         total_found = progress.get("open_found", 0)
@@ -5818,16 +5907,16 @@ def execute_scan_task(task, is_resumed=False):
         progress["is_running"] = True
         progress["is_paused"] = False
     else:
-        # Sıfırdan temiz görev başlatılıyor (Canlı geri bildirimle başlar)
+        # Starting a clean task from scratch (begins with live feedback)
         task["status"] = "RUNNING"
         progress["is_running"] = True
         progress["is_paused"] = False
         progress["percent"] = 3
         progress["open_found"] = 0
         progress["completed_targets"] = []
-        progress["current_host"] = "Ağ Keşfi"
+        progress["current_host"] = "Network Discovery"
         progress["current_port"] = "-"
-        task["status_msg"] = "Ağ keşfi yapılıyor (Aktif cihazlar aranıyor...)"
+        task["status_msg"] = "Performing network discovery (searching for active hosts...)"
 
         now = datetime.now(timezone.utc)
         task["last_run"] = now.strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -5835,7 +5924,7 @@ def execute_scan_task(task, is_resumed=False):
 
         all_candidates = parse_all_hosts_from_cidr(cidr_str)
         if any("/" in part for part in cidr_str.split(",")):
-            # Subnet girilmişse önce aktif cihazları hızlıca süpür
+            # If a subnet was provided, quickly sweep for active hosts first
             target_hosts = discover_alive_hosts(all_candidates)
         else:
             target_hosts = all_candidates
@@ -5851,7 +5940,7 @@ def execute_scan_task(task, is_resumed=False):
 
     if not target_hosts:
         task["status"] = "COMPLETED" if task.get("interval_minutes") == -1 else "ACTIVE"
-        task["status_msg"] = "Tamamlandı (Ağda taranacak aktif cihaz bulunamadı)"
+        task["status_msg"] = "Completed (No active hosts found to scan on the network)"
         progress["is_running"] = False
         progress["is_paused"] = False
         progress["percent"] = 100
@@ -5863,24 +5952,24 @@ def execute_scan_task(task, is_resumed=False):
     remaining_hosts = list(target_hosts)
 
     while remaining_hosts:
-        # Kullanıcı durdur butonuna bastıysa görevi tamamen iptal et
+        # If user clicked stop, abort the task completely
         if task.get("status") == "STOPPED":
             progress["is_running"] = False
             progress["is_paused"] = False
             progress["pending_hosts"] = []
             progress["current_host"] = "-"
             progress["current_port"] = "-"
-            task["status_msg"] = "Tarama kullanıcı tarafından tamamen durduruldu"
+            task["status_msg"] = "Scan completely stopped by user"
             return
 
-        # Kullanıcı duraklat butonuna bastıysa işlemi dondur
+        # If user clicked pause, suspend execution
         if task.get("status") == "PAUSED":
             progress["is_running"] = False
             progress["is_paused"] = True
             progress["pending_hosts"] = list(remaining_hosts)
             pct = progress.get("percent", 0)
             cur_h = progress.get("current_host", "-")
-            task["status_msg"] = f"Duraklatıldı (%{pct} - Kaldığı yer: {cur_h})"
+            task["status_msg"] = f"Paused ({pct}% - Stopped at: {cur_h})"
             return
 
         h = remaining_hosts.pop(0)
@@ -5892,9 +5981,9 @@ def execute_scan_task(task, is_resumed=False):
         progress["percent"] = pct
         progress["current_host"] = h
         progress["current_port"] = f"1-{len(ports_list)}"
-        task["status_msg"] = f"Taranıyor: {h} portları taranıyor ({h_done}/{total_hosts} cihaz - %{pct})"
+        task["status_msg"] = f"Scanning: probing ports on {h} ({h_done}/{total_hosts} hosts - {pct}%)"
 
-        # Aktif cihazın portlarını yüksek paralellikle tara
+        # Scan active host ports with high parallelism
         open_ports = fast_detect_open_ports(h, ports_list, max_workers=200, timeout=0.10)
 
         for p in open_ports:
@@ -5902,19 +5991,19 @@ def execute_scan_task(task, is_resumed=False):
                 progress["is_running"] = False
                 progress["is_paused"] = False
                 progress["pending_hosts"] = []
-                task["status_msg"] = "Tarama kullanıcı tarafından tamamen durduruldu"
+                task["status_msg"] = "Scan completely stopped by user"
                 return
             if task.get("status") == "PAUSED":
                 progress["is_running"] = False
                 progress["is_paused"] = True
                 progress["pending_hosts"] = [h] + list(remaining_hosts)
-                task["status_msg"] = f"Duraklatıldı (%{pct} - Kaldığı yer: {h}:{p})"
+                task["status_msg"] = f"Paused ({pct}% - Stopped at: {h}:{p})"
                 return
 
             progress["current_port"] = p
             try:
                 if task.get("passive_sniffing"):
-                    # Wireshark Tarzı Pasif Dinleme Modu
+                    # Wireshark-Style Passive Listening Mode
                     topo_m = match_ip_to_topology(h)
                     if topo_m:
                         res = PassiveNetworkSniffer.process_captured_packet(
@@ -5923,7 +6012,7 @@ def execute_scan_task(task, is_resumed=False):
                             port=p,
                             protocol="TLSv1.3",
                             cipher_name="TLS_AES_256_GCM_SHA384",
-                            kex_status="PQC Hibrit (X25519MLKEM768)"
+                            kex_status="PQC Hybrid (X25519MLKEM768)"
                         )
                     else:
                         res = PassiveNetworkSniffer.process_captured_packet(
@@ -5932,7 +6021,7 @@ def execute_scan_task(task, is_resumed=False):
                             port=p,
                             protocol="TLSv1.2",
                             cipher_name="TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
-                            kex_status="Klasik ECDHE"
+                            kex_status="Classical ECDHE"
                         )
                 else:
                     res = PQCNetworkScanner.scan_target(f"{h}:{p}", timeout=2.5)
@@ -5940,21 +6029,21 @@ def execute_scan_task(task, is_resumed=False):
                 progress["open_found"] = total_found
                 progress.setdefault("completed_targets", []).insert(0, {
                     "target": f"{h}:{p}",
-                    "service": res.get("predicted_service", "Açık Servis"),
-                    "status": res.get("classification_label", "Taranmış"),
-                    "severity": res.get("severity_label", "Bilinmiyor"),
+                    "service": res.get("predicted_service", "Open Service"),
+                    "status": res.get("classification_label", "Scanned"),
+                    "severity": res.get("severity_label", "Unknown"),
                     "time": datetime.now(timezone.utc).strftime("%H:%M:%S")
                 })
                 if len(progress["completed_targets"]) > 50:
                     progress["completed_targets"] = progress["completed_targets"][:50]
-                task["status_msg"] = f"Bulgu: {h}:{p} ({res.get('predicted_service', 'Açık Servis')})"
+                task["status_msg"] = f"Finding: {h}:{p} ({res.get('predicted_service', 'Open Service')})"
             except Exception:
                 pass
 
         time.sleep(0.04)
 
     task["last_results_count"] = total_found
-    task["status_msg"] = f"Tamamlandı ({total_found} açık servis tespit edildi)"
+    task["status_msg"] = f"Completed ({total_found} open services detected)"
     progress["is_running"] = False
     progress["is_paused"] = False
     progress["percent"] = 100
@@ -5965,21 +6054,21 @@ def scheduler_worker():
     while True:
         time.sleep(5)
         if not license_manager.is_license_active():
-            continue  # Lisanssız durumda görev çalıştırma
+            continue  # Do not run tasks when unlicensed
         now_ts = time.time()
         for task in SCHEDULED_TASKS:
             if task.get("passive_sniffing"):
-                continue  # Pasif dinleme Açık/Kapalı servisidir; zamanlayıcı tetiklemez
+                continue  # Passive sniffing is an On/Off daemon; scheduler does not trigger it
             if task.get("status") == "ACTIVE" and task.get("next_run_ts"):
                 if now_ts >= task["next_run_ts"]:
                     task["status"] = "RUNNING"
                     threading.Thread(target=execute_scan_task, args=(task, False), daemon=True).start()
 
 # ---------------------------------------------------------------------------
-# HTML, CSS & JavaScript Tek Sayfa Uygulaması (SPA)
+# HTML, CSS & JavaScript Single Page Application (SPA)
 # ---------------------------------------------------------------------------
 SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
-<html lang="tr">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -6016,7 +6105,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             });
         })();
     </script>
-    <!-- Panoptext #0D5EAF Göz Logosu Favicon -->
+    <!-- Panoptext #0D5EAF Eye Logo Favicon -->
     <link rel="icon" type="image/svg+xml" href="/favicon.ico">
     <style>
         :root {
@@ -6044,7 +6133,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             line-height: 1.5;
         }
 
-        /* Üst Başlık */
+        /* Top Header */
         header {
             background: linear-gradient(180deg, rgba(16, 25, 46, 0.95) 0%, rgba(10, 15, 29, 0.95) 100%);
             border-bottom: 1px solid var(--border);
@@ -6116,7 +6205,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
         .brand-title p { display: none; }
 
-        /* Açılır Yan Menü (Drawer Menu) */
+        /* Slide-out Side Menu (Drawer Menu) */
         .drawer-overlay {
             display: none;
             position: fixed;
@@ -6226,7 +6315,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
         .nav-icon { font-size: 18px; }
 
-        /* Alt Menü (Submenu) Stilleri */
+        /* Submenu Styles */
         .nav-group { display: flex; flex-direction: column; }
         .nav-submenu {
             display: none;
@@ -6259,14 +6348,14 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             font-weight: 600;
         }
 
-        /* Sayfa Kapsayıcısı */
+        /* Page Container */
         .container { max-width: 1400px; margin: 0 auto; padding: 24px 20px; }
 
         .view-panel { display: none; }
         .view-panel.active { display: block; animation: fadeIn 0.25s ease; }
         @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 
-        /* Ortak Bileşenler */
+        /* Common Components */
         .scan-box {
             background: linear-gradient(135deg, rgba(20, 30, 51, 0.95) 0%, rgba(15, 23, 42, 0.95) 100%);
             border: 1px solid var(--border);
@@ -6341,7 +6430,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
         .btn-clear:hover { background: rgba(255, 59, 48, 0.25); color: #fff; }
 
-        /* İstatistik Kartları */
+        /* Statistics Cards */
         .stats-grid {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
@@ -6371,7 +6460,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         .stat-value { font-size: 32px; font-weight: 700; color: var(--text-primary); margin: 8px 0 4px; }
         .stat-desc { font-size: 11px; color: var(--text-muted); }
 
-        /* Tablo */
+        /* Table */
         .table-container {
             background: var(--bg-card);
             border: 1px solid var(--border);
@@ -6401,7 +6490,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         .pill-review { background: rgba(191, 90, 242, 0.18); color: #d68df8; border: 1px solid rgba(191, 90, 242, 0.45); }
         .pill-operational { background: rgba(10, 132, 255, 0.18); color: #5ac8fa; border: 1px solid rgba(10, 132, 255, 0.45); }
 
-        /* Ciddiyet (Severity) & Güven (Confidence) Rozetleri */
+        /* Severity & Confidence Badges */
         .badge-sev {
             display: inline-block;
             font-size: 11px;
@@ -6444,7 +6533,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         .dpi-ok { color: #4cd964; background: rgba(48, 209, 88, 0.12); border: 1px solid rgba(48, 209, 88, 0.25); }
         .dpi-fail { color: #bf5af2; background: rgba(191, 90, 242, 0.15); border: 1px solid rgba(191, 90, 242, 0.35); }
 
-        /* Filtre Çubuğu */
+        /* Filter Bar */
         .filter-tabs-bar {
             display: flex;
             gap: 8px;
@@ -6503,7 +6592,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             border-color: rgba(10, 132, 255, 0.4);
         }
 
-        /* Tablo Arama Çubuğu */
+        /* Table Search Bar */
         .table-search-box {
             position: relative;
             display: flex;
@@ -6619,7 +6708,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
         .empty-state-icon { font-size: 40px; margin-bottom: 12px; opacity: 0.6; }
 
-        /* Modallar */
+        /* Modals */
         .modal {
             display: none;
             position: fixed;
@@ -6717,7 +6806,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             word-break: break-word;
         }
 
-        /* Açıklanabilir Skorlama ve En Zayıf Halka Kırılımı Stilleri */
+        /* Explainable Scoring & Weakest Link Breakdown Styles */
         .score-breakdown-card {
             background: rgba(18, 25, 43, 0.7);
             border: 1px solid var(--border);
@@ -6870,7 +6959,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             word-break: break-word;
         }
 
-        /* Kriptografik Fallback Menşei (Provenance) & El Sıkışma Kanıtı Stilleri */
+        /* Cryptographic Fallback Provenance & Handshake Evidence Styles */
         .fallback-evidence-card {
             background: rgba(18, 25, 43, 0.7);
             border: 1px solid var(--border);
@@ -7133,7 +7222,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
         .task-select:focus { border-color: var(--accent-cyan); }
 
-        /* Oturum Açma (Login) Ekranı */
+        /* Login Screen */
         .login-wrapper {
             position: fixed;
             top: 0; left: 0; width: 100%; height: 100%;
@@ -7178,7 +7267,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             text-align: left;
         }
 
-        /* KMS Bilgi Kartları */
+        /* KMS Info Cards */
         .kms-spec-grid {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
@@ -7194,7 +7283,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         .kms-spec-title { font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 600; margin-bottom: 4px; }
         .kms-spec-val { font-size: 14px; color: var(--text-primary); font-weight: 600; }
         .kms-spec-sub { font-size: 11.5px; color: var(--accent-cyan); margin-top: 4px; }
-        /* Görev Aksiyon Butonları (Sıralı, Simetrik & Eşit Boyutta 34x34) */
+        /* Task Action Buttons (Aligned, Symmetric & Equal Size 34x34) */
         .btn-task-action {
             width: 34px;
             height: 34px;
@@ -7287,7 +7376,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             0% { opacity: 0.4; transform: scale(0.9); }
             100% { opacity: 1; transform: scale(1.2); }
         }
-        /* Modern Switch & LLM Stilleri */
+        /* Modern Switch & LLM Styles */
         .switch {
             position: relative;
             display: inline-block;
@@ -7367,7 +7456,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             transform: translateY(-1px);
         }
 
-        /* Toast Bildirimleri */
+        /* Toast Notifications */
         #toastContainer {
             position: fixed;
             bottom: 24px;
@@ -7399,7 +7488,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             to { transform: translateY(0); opacity: 1; }
         }
 
-        /* Görev İlerleme & Info Kutusu */
+        /* Task Progress & Info Box */
         .task-progress-box {
             background: rgba(0, 0, 0, 0.3);
             border: 1px solid var(--border);
@@ -7429,7 +7518,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         /* ---------------------------------------------------- */
-        /* KULLANICI PROFİL BUTONU & AÇILIR MENÜ (DROPDOWN)     */
+        /* USER PROFILE BUTTON & DROPDOWN MENU                  */
         /* ---------------------------------------------------- */
         .user-menu-wrapper {
             position: relative;
@@ -7602,7 +7691,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             color: var(--text-muted);
         }
 
-        /* Tema Ayarları Bölümü */
+        /* Theme Settings Section */
         .user-dropdown-section {
             padding: 8px 18px;
         }
@@ -7651,7 +7740,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
         }
 
-        /* Oturumu Kapat Bölümü */
+        /* Sign Out Section */
         .user-dropdown-item.logout-item {
             color: #ff6b6b;
         }
@@ -7663,7 +7752,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         /* ---------------------------------------------------- */
-        /* AYDINLIK MOD (Gözü Yormayan Yumuşak Açık Renkler)    */
+        /* LIGHT MODE (Soft Eye-Friendly Light Colors)          */
         /* ---------------------------------------------------- */
         body.theme-light {
             --bg-primary: #eef2f7;
@@ -8015,7 +8104,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 </head>
 <body>
 
-    <!-- GİRİŞ (LOGIN) EKRANI OVERLAY -->
+    <!-- LOGIN SCREEN OVERLAY -->
     <div id="view-login" class="login-wrapper">
         <div class="login-card">
             <div class="login-header">
@@ -8035,21 +8124,21 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
             <form id="loginForm" onsubmit="event.preventDefault(); window.handleLoginSubmit(event); return false;">
                 <div style="margin-bottom: 16px; text-align: left;">
-                    <label style="display: block; font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.5px;">Kullanıcı Adı</label>
-                    <input type="text" id="loginUsername" class="scan-input" style="width: 100%;" placeholder="Kullanıcı Adı" value="" required autocomplete="username">
+                    <label style="display: block; font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.5px;">Username</label>
+                    <input type="text" id="loginUsername" class="scan-input" style="width: 100%;" placeholder="Username" value="" required autocomplete="username">
                 </div>
                 <div style="margin-bottom: 22px; text-align: left;">
-                    <label style="display: block; font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.5px;">Şifre</label>
-                    <input type="password" id="loginPassword" class="scan-input" style="width: 100%;" placeholder="Şifrenizi Girin" required autocomplete="current-password">
+                    <label style="display: block; font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.5px;">Password</label>
+                    <input type="password" id="loginPassword" class="scan-input" style="width: 100%;" placeholder="Enter your password" required autocomplete="current-password">
                 </div>
                 <button type="submit" id="loginBtn" class="btn-scan" style="width: 100%; justify-content: center; padding: 12px; font-size: 14px; font-weight: 600;">
-                    <span>&#128274;</span> Güvenli Giriş Yap (Argon2id)
+                    <span>&#128274;</span> Sign In Securely (Argon2id)
                 </button>
             </form>
         </div>
     </div>
 
-    <!-- Bağımsız Login Kontrol Betiği -->
+    <!-- Standalone Login Control Script -->
     <script>
         (function() {
             var form = document.getElementById('loginForm');
@@ -8077,7 +8166,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 var pass = passInput ? passInput.value : '';
                 if (!uname || !pass) {
                     if (errBox) {
-                        errBox.textContent = 'Lütfen kullanıcı adı ve şifrenizi girin.';
+                        errBox.textContent = 'Please enter your username and password.';
                         errBox.style.display = 'block';
                     }
                     return false;
@@ -8086,7 +8175,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 isSubmitting = true;
                 if (btn) {
                     btn.disabled = true;
-                    btn.innerHTML = '<span>⏳</span> Giriş Yapılıyor...';
+                    btn.innerHTML = '<span>⏳</span> Signing in...';
                 }
 
                 try {
@@ -8120,11 +8209,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             window.location.reload();
                         }
                         if (typeof window.showToast === 'function') {
-                            window.showToast('Giriş başarılı (Argon2id Korumalı). Hoş geldiniz, ' + data.username + '!', 'success');
+                            window.showToast('Login successful (Argon2id Protected). Welcome, ' + data.username + '!', 'success');
                         }
                     } else {
                         if (errBox) {
-                            errBox.textContent = (data && data.error) ? data.error : 'Geçersiz kullanıcı adı veya şifre.';
+                            errBox.textContent = (data && data.error) ? data.error : 'Invalid username or password.';
                             errBox.style.display = 'block';
                         }
                         if (passInput) passInput.focus();
@@ -8132,14 +8221,14 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 } catch (err) {
                     console.error('Login error:', err);
                     if (errBox) {
-                        errBox.textContent = 'Sunucuyla bağlantı hatası: ' + (err.message || err);
+                        errBox.textContent = 'Server connection error: ' + (err.message || err);
                         errBox.style.display = 'block';
                     }
                 } finally {
                     isSubmitting = false;
                     if (btn) {
                         btn.disabled = false;
-                        btn.innerHTML = '<span>&#128274;</span> Güvenli Giriş Yap (Argon2id)';
+                        btn.innerHTML = '<span>&#128274;</span> Sign In Securely (Argon2id)';
                     }
                 }
                 return false;
@@ -8162,18 +8251,18 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         })();
     </script>
 
-    <!-- Drawer Overlay & Menü -->
+    <!-- Drawer Overlay & Menu -->
     <div id="drawerOverlay" class="drawer-overlay" onclick="toggleDrawer(false)" style="display: none;"></div>
     <div id="drawerMenu" class="drawer-menu" onclick="event.stopPropagation()">
         <div class="drawer-header">
-            <div style="display: flex; align-items: center; gap: 10px; cursor: pointer;" onclick="switchView('dashboard')" title="Kontrol Paneline Git">
+            <div style="display: flex; align-items: center; gap: 10px; cursor: pointer;" onclick="switchView('dashboard')" title="Go to Dashboard">
                 <svg viewBox="0 0 100 100" width="28" height="28" style="filter: drop-shadow(0 0 6px rgba(13, 94, 175, 0.45));">
                     <path d="M 8 50 C 25 20, 75 20, 92 50 C 75 80, 25 80, 8 50 Z" fill="none" stroke="#0D5EAF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
                     <circle cx="50" cy="50" r="16" fill="#0D5EAF"/>
                 </svg>
                 <h3 class="drawer-title" style="margin: 0; font-size: 16px;">Panoptext.Q</h3>
             </div>
-            <button type="button" class="drawer-close" onclick="toggleDrawer(false)" aria-label="Menüyü Kapat" title="Menüyü Kapat">&times;</button>
+            <button type="button" class="drawer-close" onclick="toggleDrawer(false)" aria-label="Close Menu" title="Close Menu">&times;</button>
         </div>
         <div class="drawer-nav">
             <div class="nav-item active" id="nav-dashboard" onclick="switchView('dashboard')">
@@ -8184,75 +8273,75 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <circle cx="12" cy="14" r="2" fill="currentColor"/>
                     </svg>
                 </span>
-                <span>Kontrol Paneli</span>
+                <span>Dashboard</span>
             </div>
             <div class="nav-item" id="nav-tasks" onclick="switchView('tasks')">
                 <span class="nav-icon">&#9201;</span>
-                <span>Tarama Görevleri</span>
+                <span>Scan Tasks</span>
             </div>
             <div class="nav-item" id="nav-hndl-signals" onclick="switchView('hndl-signals')">
                 <span class="nav-icon">&#9889;</span>
                 <span style="display:flex; align-items:center; justify-content:space-between; flex:1;">
-                    <span>HNDL Sinyal İzleme</span>
+                    <span>HNDL Signal Monitor</span>
                     <span id="hndlNavBadge" class="status-pill pill-hndl" style="display:none; font-size:10px; padding:1px 6px;">0</span>
                 </span>
             </div>
             <div class="nav-item" id="nav-bgp-monitor" onclick="switchView('bgp-monitor')">
                 <span class="nav-icon">&#127760;</span>
                 <span style="display:flex; align-items:center; justify-content:space-between; flex:1;">
-                    <span>BGP Rota & Anomali</span>
+                    <span>BGP Route & Anomaly</span>
                     <span id="bgpNavBadge" class="status-pill pill-critical" style="display:none; font-size:10px; padding:1px 6px;">0</span>
                 </span>
             </div>
 
-            <!-- Ayarlar Ana Menü & Açılır Alt Menü -->
+            <!-- Settings Main Menu & Collapsible Submenu -->
             <div class="nav-group">
                 <div class="nav-item" id="nav-settings-header" onclick="toggleSettingsSubmenu()">
                     <span class="nav-icon">&#9881;</span>
-                    <span style="flex: 1;">Ayarlar</span>
+                    <span style="flex: 1;">Settings</span>
                     <span id="settingsSubmenuArrow" style="font-size: 11px; transition: transform 0.25s;">&#9660;</span>
                 </div>
                 <div class="nav-submenu open" id="navSettingsSubmenu">
                     <div class="nav-subitem" id="nav-user-settings" onclick="switchView('user-settings')">
-                        <span>Kullanıcı Ayarları</span>
+                        <span>User Settings</span>
                     </div>
                     <div class="nav-subitem" id="nav-kms-settings" onclick="switchView('kms-settings')">
-                        <span>KMS & Kriptografi</span>
+                        <span>KMS & Cryptography</span>
                     </div>
                     <div class="nav-subitem" id="nav-topology-settings" onclick="switchView('topology-settings')">
-                        <span>Ağ Topolojisi</span>
+                        <span>Network Topology</span>
                     </div>
                     <div class="nav-subitem" id="nav-llm-settings" onclick="switchView('llm-settings')">
-                        <span>LLM Entegrasyonu</span>
+                        <span>LLM Integration</span>
                     </div>
                     <div class="nav-subitem" id="nav-ct-settings" onclick="switchView('ct-settings')">
-                        <span>CT Log & Sinyal Ayarları</span>
+                        <span>CT Log & Signal Settings</span>
                     </div>
                     <div class="nav-subitem" id="nav-bgp-settings" onclick="switchView('bgp-settings')">
-                        <span>BGP & Prefix Ayarları</span>
+                        <span>BGP & Prefix Settings</span>
                     </div>
                     <div class="nav-subitem" id="nav-syslog-settings" onclick="switchView('syslog-settings')">
-                        <span>Syslog Entegrasyonu</span>
+                        <span>Syslog Integration</span>
                     </div>
                     <div class="nav-subitem" id="nav-pdf-template" onclick="switchView('pdf-template')">
-                        <span>PDF Rapor Şablonu</span>
+                        <span>PDF Report Template</span>
                     </div>
                     <div class="nav-subitem" id="nav-license-settings" onclick="switchView('license-settings')">
-                        <span>Lisans Yönetimi</span>
+                        <span>License Management</span>
                     </div>
                     <div class="nav-subitem" id="nav-settings" onclick="switchView('settings')">
-                        <span>Genel Parametreler</span>
+                        <span>General Parameters</span>
                     </div>
                 </div>
             </div>
         </div>
     </div>
 
-    <!-- Üst Başlık -->
+    <!-- Top Header -->
     <header id="appHeader" style="display: none;">
         <div class="header-left">
-            <button type="button" class="hamburger-btn" id="btnHamburger" onclick="toggleDrawer(event)" title="Menüyü Aç / Kapat" aria-label="Menüyü Aç / Kapat">&#9776;</button>
-            <div class="brand" onclick="switchView('dashboard')" title="Kontrol Paneline Git">
+            <button type="button" class="hamburger-btn" id="btnHamburger" onclick="toggleDrawer(event)" title="Toggle Menu" aria-label="Toggle Menu">&#9776;</button>
+            <div class="brand" onclick="switchView('dashboard')" title="Go to Dashboard">
                 <div class="brand-icon">
                     <svg viewBox="0 0 100 100" width="38" height="38">
                         <path d="M 8 50 C 25 20, 75 20, 92 50 C 75 80, 25 80, 8 50 Z" fill="none" stroke="#0D5EAF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
@@ -8260,7 +8349,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     </svg>
                 </div>
                 <div class="brand-title">
-                    <h1 id="pageTitle">Panoptext.Q | Kontrol Paneli</h1>
+                    <h1 id="pageTitle">Panoptext.Q | Dashboard</h1>
                 </div>
             </div>
         </div>
@@ -8268,64 +8357,64 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             <div style="display: flex; align-items: center; gap: 6px; background: rgba(0, 229, 255, 0.08); border: 1px solid rgba(0, 229, 255, 0.25); padding: 5px 10px; border-radius: 6px;">
                 <span style="font-size: 11px; color: var(--accent-cyan); font-weight: 600;">🔒 TLS 1.3 + X25519MLKEM768</span>
             </div>
-            <span id="headerLicenseBadge" class="status-pill pill-critical" style="cursor: pointer; font-size: 11px; padding: 4px 10px;" onclick="switchView('license-settings')">&#128274; Lisanssız</span>
-            <!-- Yuvarlak Kullanıcı Avatarı & Açılır Menü (Dropdown) -->
+            <span id="headerLicenseBadge" class="status-pill pill-critical" style="cursor: pointer; font-size: 11px; padding: 4px 10px;" onclick="switchView('license-settings')">&#128274; Unlicensed</span>
+            <!-- Circular User Avatar & Dropdown Menu -->
             <div class="user-menu-wrapper" id="userMenuWrapper">
-                <button type="button" class="user-avatar-btn" id="userAvatarBtn" onclick="toggleUserDropdown(event)" title="Kullanıcı Menüsü" aria-haspopup="true" aria-expanded="false">
+                <button type="button" class="user-avatar-btn" id="userAvatarBtn" onclick="toggleUserDropdown(event)" title="User Menu" aria-haspopup="true" aria-expanded="false">
                     <div class="user-avatar-circle" id="userAvatarCircle">A</div>
                     <div class="user-avatar-info">
                         <span id="currentUsername" class="user-avatar-name">admin</span>
-                        <span id="currentUserRole" class="user-avatar-role">Sistem Yöneticisi</span>
+                        <span id="currentUserRole" class="user-avatar-role">System Administrator</span>
                     </div>
                     <span class="user-dropdown-arrow" id="userDropdownArrow">&#9662;</span>
                 </button>
 
-                <!-- Açılır Profil Menüsü -->
+                <!-- Profile Dropdown Menu -->
                 <div class="user-dropdown-menu" id="userDropdownMenu" onclick="event.stopPropagation()">
                     <div class="user-dropdown-header">
                         <div class="user-avatar-circle large" id="userAvatarCircleLarge">A</div>
                         <div class="user-dropdown-details">
                             <strong id="dropdownUsername" class="dropdown-username">admin</strong>
-                            <span id="dropdownUserRole" class="dropdown-user-role">Sistem Yöneticisi</span>
+                            <span id="dropdownUserRole" class="dropdown-user-role">System Administrator</span>
                             <span class="dropdown-pqc-badge">Argon2id + KMS</span>
                         </div>
                     </div>
 
                     <div class="user-dropdown-divider"></div>
 
-                    <!-- Şifre Değişikliği -->
+                    <!-- Change Password -->
                     <div class="user-dropdown-item" onclick="openChangePasswordModal()">
                         <span class="dropdown-item-icon">&#128273;</span>
                         <div class="dropdown-item-content">
-                            <span class="dropdown-item-title">Şifre Değiştir</span>
-                            <span class="dropdown-item-desc">Hesap parolasını güncelle</span>
+                            <span class="dropdown-item-title">Change Password</span>
+                            <span class="dropdown-item-desc">Update account password</span>
                         </div>
                         <span class="dropdown-item-arrow">&rsaquo;</span>
                     </div>
 
-                    <!-- Tema Ayarları (Karanlık Mod / Aydınlık Mod) -->
+                    <!-- Theme Settings (Dark Mode / Light Mode) -->
                     <div class="user-dropdown-section">
                         <div class="user-dropdown-section-title">
-                            <span>&#127912; Tema Ayarları</span>
+                            <span>&#127912; Theme Settings</span>
                         </div>
                         <div class="theme-toggle-group">
                             <button type="button" class="theme-btn active" id="btnThemeDark" onclick="setAppTheme('dark')">
-                                <span>&#127769;</span> Karanlık
+                                <span>&#127769;</span> Dark
                             </button>
                             <button type="button" class="theme-btn" id="btnThemeLight" onclick="setAppTheme('light')">
-                                <span>&#9728;&#65039;</span> Aydınlık
+                                <span>&#9728;&#65039;</span> Light
                             </button>
                         </div>
                     </div>
 
                     <div class="user-dropdown-divider"></div>
 
-                    <!-- En Altta: Oturumu Kapat -->
+                    <!-- Bottom: Sign Out -->
                     <div class="user-dropdown-item logout-item" onclick="handleLogout()">
                         <span class="dropdown-item-icon">&#x27AA;</span>
                         <div class="dropdown-item-content">
-                            <span class="dropdown-item-title">Oturumu Kapat</span>
-                            <span class="dropdown-item-desc">Sistemden güvenli çıkış yap</span>
+                            <span class="dropdown-item-title">Sign Out</span>
+                            <span class="dropdown-item-desc">Securely sign out of the system</span>
                         </div>
                     </div>
                 </div>
@@ -8335,111 +8424,111 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
     <div class="container" id="appContainer" style="display: none;">
 
-        <!-- GÖRÜNÜM 1: KONTROL PANELİ -->
+        <!-- VIEW 1: DASHBOARD -->
         <div id="view-dashboard" class="view-panel active">
             <div class="scan-box">
                 <div class="scan-header">
-                    <h2><span>&#128269;</span> Gerçek Zamanlı Ağ Hedefi Tara (Canlı Soket)</h2>
+                    <h2><span>&#128269;</span> Real-Time Network Target Scan (Live Socket)</h2>
                 </div>
 
                 <form class="scan-form" onsubmit="handleScanSubmit(event)">
-                    <input type="text" id="targetHost" class="scan-input" placeholder="Hedef Host veya IP (Örn: 192.0.2.10, localhost, example.com)" value="localhost" required>
-                    <input type="text" id="targetPort" class="scan-input" placeholder="Port (Örn: 8443, 8096, 443)" value="">
+                    <input type="text" id="targetHost" class="scan-input" placeholder="Target Host or IP (e.g., 192.0.2.10, localhost, example.com)" value="localhost" required>
+                    <input type="text" id="targetPort" class="scan-input" placeholder="Port (e.g., 8443, 8096, 443)" value="">
                     <button type="submit" class="btn-scan" id="scanBtn">
-                        <span>&#9889;</span> Hedefi Tara
+                        <span>&#9889;</span> Scan Target
                     </button>
                 </form>
 
                 <div id="scanLoading" class="loading-bar"></div>
             </div>
 
-            <!-- İstatistik Kartları (Analist Kuyruğu & Kuantum Görünürlüğü) -->
+            <!-- Statistics Cards (Analyst Queue & Quantum Visibility) -->
             <div class="stats-grid" style="grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));">
                 <div class="stat-card info">
-                    <div class="stat-title">Taranan Toplam Hedef</div>
+                    <div class="stat-title">Total Scanned Targets</div>
                     <div class="stat-value" id="statTotal">0</div>
-                    <div class="stat-desc">Ağ soketi kurularak analiz edilen varlık</div>
+                    <div class="stat-desc">Assets analyzed via live network sockets</div>
                 </div>
                 <div class="stat-card danger">
-                    <div class="stat-title">Kuantum Kırılgan (HNDL)</div>
+                    <div class="stat-title">Quantum Vulnerable (HNDL)</div>
                     <div class="stat-value" id="statCritical">0</div>
-                    <div class="stat-desc">Shor algoritmasıyla çözülebilir RSA/ECC oturumu</div>
+                    <div class="stat-desc">RSA/ECC sessions breakable by Shor's algorithm</div>
                 </div>
                 <div class="stat-card review" style="border-left: 4px solid #bf5af2;">
-                    <div class="stat-title" style="color: #d68df8;">Analist Kuyruğu</div>
+                    <div class="stat-title" style="color: #d68df8;">Analyst Queue</div>
                     <div class="stat-value" id="statReview" style="color: #d68df8;">0</div>
-                    <div class="stat-desc">DPI ile doğrulanamayan, inceleme bekleyen hedefler</div>
+                    <div class="stat-desc">Targets pending review, unverified by DPI</div>
                 </div>
                 <div class="stat-card warning">
-                    <div class="stat-title">Güvensiz / Açık Metin</div>
+                    <div class="stat-title">Insecure / Cleartext</div>
                     <div class="stat-value" id="statLegacy">0</div>
-                    <div class="stat-desc">Şifresiz HTTP veya klasik zayıf algoritmalar</div>
+                    <div class="stat-desc">Unencrypted HTTP or weak classical algorithms</div>
                 </div>
                 <div class="stat-card success">
-                    <div class="stat-title">Hibrit PQC / Korumalı</div>
+                    <div class="stat-title">Hybrid PQC / Protected</div>
                     <div class="stat-value" id="statCompliant">0</div>
-                    <div class="stat-desc">NIST FIPS 203 Hibrit KEX veya FIPS 204 uyumlu</div>
+                    <div class="stat-desc">NIST FIPS 203 Hybrid KEX or FIPS 204 compliant</div>
                 </div>
             </div>
 
-            <!-- Bulgular Başlık & Eylemler -->
+            <!-- Findings Header & Actions -->
             <div class="findings-header-bar" style="display: flex; justify-content: space-between; align-items: center; margin-top: 32px; margin-bottom: 14px; flex-wrap: wrap; gap: 12px;">
                 <div style="display: flex; align-items: center; gap: 10px;">
                     <h2 style="margin: 0; font-size: 20px; font-weight: 700; color: #fff; display: flex; align-items: center; gap: 8px;">
-                        <span>&#128203;</span> Bulgular
+                        <span>&#128203;</span> Findings
                     </h2>
-                    <span class="status-pill pill-compliant" style="font-size: 11px; padding: 3px 9px;">Canlı Envanter</span>
+                    <span class="status-pill pill-compliant" style="font-size: 11px; padding: 3px 9px;">Live Inventory</span>
                 </div>
                 <div style="display: flex; gap: 8px; align-items: center;">
-                    <!-- Bulguları Yenile Butonu -->
-                    <button type="button" class="btn-preset" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; border-color: rgba(0, 229, 255, 0.4); color: var(--accent-cyan); cursor: pointer;" onclick="fetchInventory(true)" title="Bulguları Şimdi Yenile">
-                        <span style="font-size: 14px; line-height: 1;">&#8635;</span> Yenile
+                    <!-- Refresh Findings Button -->
+                    <button type="button" class="btn-preset" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; border-color: rgba(0, 229, 255, 0.4); color: var(--accent-cyan); cursor: pointer;" onclick="fetchInventory(true)" title="Refresh Findings Now">
+                        <span style="font-size: 14px; line-height: 1;">&#8635;</span> Refresh
                     </button>
-                    <!-- Detaylı PDF Dışa Aktar Butonu -->
-                    <button type="button" id="btnExportPdf" class="btn-preset" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; border-color: rgba(255, 149, 0, 0.45); color: #ff9500; background: rgba(255, 149, 0, 0.08); cursor: pointer;" onclick="exportFindingsPdf()" title="Detaylı Bulgular Raporunu PDF Olarak İndir">
-                        <span>&#128229;</span> Dışa Aktar (PDF)
+                    <!-- Export Detailed PDF Button -->
+                    <button type="button" id="btnExportPdf" class="btn-preset" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; border-color: rgba(255, 149, 0, 0.45); color: #ff9500; background: rgba(255, 149, 0, 0.08); cursor: pointer;" onclick="exportFindingsPdf()" title="Download Detailed Findings Report as PDF">
+                        <span>&#128229;</span> Export (PDF)
                     </button>
-                    <!-- Standart CBOM (CycloneDX JSON) Dışa Aktar Butonu -->
-                    <button type="button" id="btnExportCbom" class="btn-preset" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; border-color: rgba(0, 229, 255, 0.45); color: #00e5ff; background: rgba(0, 229, 255, 0.08); cursor: pointer;" onclick="exportFindingsCbom()" title="Standart Cryptography Bill of Materials (CBOM / CycloneDX 1.6 JSON) Olarak İndir">
-                        <span>&#128279;</span> Dışa Aktar (CBOM)
+                    <!-- Export Standard CBOM (CycloneDX JSON) Button -->
+                    <button type="button" id="btnExportCbom" class="btn-preset" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; border-color: rgba(0, 229, 255, 0.45); color: #00e5ff; background: rgba(0, 229, 255, 0.08); cursor: pointer;" onclick="exportFindingsCbom()" title="Download Standard Cryptography Bill of Materials (CBOM / CycloneDX 1.6 JSON)">
+                        <span>&#128279;</span> Export (CBOM)
                     </button>
-                    <!-- Bulguları Temizle Butonu -->
-                    <button type="button" class="btn-clear" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer;" onclick="clearInventory()" title="Tüm Bulguları Temizle">
-                        <span>&#128465;</span> Bulguları Temizle
+                    <!-- Clear Findings Button -->
+                    <button type="button" class="btn-clear" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer;" onclick="clearInventory()" title="Clear All Findings">
+                        <span>&#128465;</span> Clear Findings
                     </button>
                 </div>
             </div>
 
-            <!-- Tablo Hızlı Filtre & Arama Çubuğu -->
+            <!-- Table Quick Filter & Search Bar -->
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 12px;">
                 <div class="filter-tabs-bar" style="margin-bottom: 0;">
-                    <button class="filter-tab active" id="btnFilterAll" onclick="setInventoryFilter('ALL')">Tüm Varlıklar (<span id="cntFilterAll">0</span>)</button>
-                    <button class="filter-tab tab-review" id="btnFilterReview" onclick="setInventoryFilter('REVIEW')">&#128269; Detaylı analiz gerekenler (<span id="cntFilterReview">0</span>)</button>
-                    <button class="filter-tab tab-hndl" id="btnFilterHndl" onclick="setInventoryFilter('HNDL')">Kuantum Kırılgan (<span id="cntFilterHndl">0</span>)</button>
-                    <button class="filter-tab tab-hybrid" id="btnFilterHybrid" onclick="setInventoryFilter('HYBRID')">Hibrit PQC / Geçiş (<span id="cntFilterHybrid">0</span>)</button>
-                    <button class="filter-tab tab-compliant" id="btnFilterCompliant" onclick="setInventoryFilter('COMPLIANT')">Tam Uyumlu PQC (<span id="cntFilterCompliant">0</span>)</button>
-                    <button class="filter-tab tab-ops" id="btnFilterOps" onclick="setInventoryFilter('OPERATIONAL')">Altyapı / Operasyonel (<span id="cntFilterOps">0</span>)</button>
+                    <button class="filter-tab active" id="btnFilterAll" onclick="setInventoryFilter('ALL')">All Assets (<span id="cntFilterAll">0</span>)</button>
+                    <button class="filter-tab tab-review" id="btnFilterReview" onclick="setInventoryFilter('REVIEW')">&#128269; Needs Detailed Review (<span id="cntFilterReview">0</span>)</button>
+                    <button class="filter-tab tab-hndl" id="btnFilterHndl" onclick="setInventoryFilter('HNDL')">Quantum Vulnerable (<span id="cntFilterHndl">0</span>)</button>
+                    <button class="filter-tab tab-hybrid" id="btnFilterHybrid" onclick="setInventoryFilter('HYBRID')">Hybrid PQC / Transitional (<span id="cntFilterHybrid">0</span>)</button>
+                    <button class="filter-tab tab-compliant" id="btnFilterCompliant" onclick="setInventoryFilter('COMPLIANT')">Fully PQC Compliant (<span id="cntFilterCompliant">0</span>)</button>
+                    <button class="filter-tab tab-ops" id="btnFilterOps" onclick="setInventoryFilter('OPERATIONAL')">Infrastructure / Operational (<span id="cntFilterOps">0</span>)</button>
                 </div>
                 <div class="table-search-box">
                     <span class="table-search-icon">&#128269;</span>
-                    <input type="text" id="inventorySearchInput" class="table-search-input" placeholder="Bulgularda ara (Host, IP, Port, Kripto...)" oninput="onInventorySearchInput(this.value)" autocomplete="off">
-                    <button type="button" id="btnInventorySearchClear" class="table-search-clear" onclick="clearInventorySearch()" title="Aramayı Temizle">&times;</button>
+                    <input type="text" id="inventorySearchInput" class="table-search-input" placeholder="Search findings (Host, IP, Port, Crypto...)" oninput="onInventorySearchInput(this.value)" autocomplete="off">
+                    <button type="button" id="btnInventorySearchClear" class="table-search-clear" onclick="clearInventorySearch()" title="Clear Search">&times;</button>
                 </div>
             </div>
 
-            <!-- Ağ Kripto Envanter Tablosu -->
+            <!-- Network Crypto Inventory Table -->
             <div class="table-container">
                 <table>
                     <thead>
                         <tr>
-                            <th>Hedef Varlık</th>
-                            <th>Tahmin & DPI Doğrulama</th>
-                            <th>Ciddiyet (Severity)</th>
-                            <th>Güven (Confidence)</th>
-                            <th>Protokol & Kripto</th>
-                            <th>HNDL Skoru</th>
-                            <th>Kuantum Sınıfı</th>
-                            <th>İşlem</th>
+                            <th>Target Asset</th>
+                            <th>Prediction & DPI Verification</th>
+                            <th>Severity</th>
+                            <th>Confidence</th>
+                            <th>Protocol & Crypto</th>
+                            <th>HNDL Score</th>
+                            <th>Quantum Class</th>
+                            <th>Action</th>
                         </tr>
                     </thead>
                     <tbody id="inventoryTableBody">
@@ -8447,7 +8536,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             <td colspan="8">
                                 <div class="empty-state">
                                     <div class="empty-state-icon">&#128269;</div>
-                                    <p>Henüz taranmış bir hedef bulunmuyor. Yukarıdaki panelden bir IP/host girerek gerçek ağ taraması başlatabilirsiniz.</p>
+                                    <p>No targets scanned yet. Enter an IP/host in the panel above to start a live network scan.</p>
                                 </div>
                             </td>
                         </tr>
@@ -8456,67 +8545,67 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             </div>
         </div>
 
-        <!-- GÖRÜNÜM 2: TARAMA GÖREVLERİ -->
+        <!-- VIEW 2: SCAN TASKS -->
         <div id="view-tasks" class="view-panel">
             <div class="scan-box">
                 <div class="scan-header">
-                    <h2><span>&#9201;</span> Otomatik Ağ Tarama Görevi Tanımla</h2>
-                    <span class="status-pill pill-transitional">Geniş Port & CIDR Desteği</span>
+                    <h2><span>&#9201;</span> Define Automated Network Scan Task</h2>
+                    <span class="status-pill pill-transitional">Wide Port & CIDR Support</span>
                 </div>
                 <p style="font-size: 13px; color: var(--text-secondary); margin-bottom: 20px;">
-                    Yerel ağ veya uzak IP bloklarını belirli periyotlarla veya manuel olarak tarayacak görevler tanımlayın. Port aralıkları (örn: <code>1:65000</code>) desteklenir.
+                    Define tasks to scan local networks or remote IP blocks periodically or manually. Port ranges (e.g., <code>1:65000</code>) are supported.
                 </p>
 
                 <form onsubmit="handleCreateTask(event)">
                     <div class="task-form-grid" style="grid-template-columns: 1.2fr 1fr 1fr 1fr 120px auto;">
                         <div class="form-group">
-                            <label>Görev Adı</label>
-                            <input type="text" id="taskName" class="scan-input" placeholder="Örn: DMZ Subnet Taraması" required>
+                            <label>Task Name</label>
+                            <input type="text" id="taskName" class="scan-input" placeholder="e.g., DMZ Subnet Scan" required>
                         </div>
                         <div class="form-group">
-                            <label>IP Bloğu / CIDR / Hedefler</label>
-                            <input type="text" id="taskCidr" class="scan-input" placeholder="Örn: 192.0.2.0/28 veya 192.0.2.10" required>
+                            <label>IP Block / CIDR / Targets</label>
+                            <input type="text" id="taskCidr" class="scan-input" placeholder="e.g., 192.0.2.0/28 or 192.0.2.10" required>
                         </div>
                         <div class="form-group">
-                            <label>Taranacak Portlar (Örn: 1:65000)</label>
-                            <input type="text" id="taskPorts" class="scan-input" placeholder="443, 8443 veya 1:65000" value="443, 8443" required>
+                            <label>Target Ports (e.g., 1:65000)</label>
+                            <input type="text" id="taskPorts" class="scan-input" placeholder="443, 8443 or 1:65000" value="443, 8443" required>
                         </div>
                         <div class="form-group" id="taskIntervalGroup">
-                            <label>Zamanlama / Periyot</label>
+                            <label>Schedule / Interval</label>
                             <select id="taskInterval" class="task-select">
-                                <option value="-1" selected>Manuel (Yalnızca Tetiklendiğinde)</option>
-                                <option value="5">Her 5 Dakikada Bir</option>
-                                <option value="15">Her 15 Dakikada Bir</option>
-                                <option value="60">Her 1 Saatte Bir</option>
-                                <option value="1440">Günde 1 Kez (24 Saat)</option>
-                                <option value="0">Yalnızca 1 Kez (Hemen)</option>
+                                <option value="-1" selected>Manual (On-Demand Only)</option>
+                                <option value="5">Every 5 Minutes</option>
+                                <option value="15">Every 15 Minutes</option>
+                                <option value="60">Every 1 Hour</option>
+                                <option value="1440">Once Daily (24 Hours)</option>
+                                <option value="0">Run Once (Immediately)</option>
                             </select>
                         </div>
                         <div class="form-group" id="taskStartTimeGroup">
-                            <label>Başlangıç Saati</label>
-                            <input type="time" id="taskStartTime" class="scan-input" value="03:00" required title="Günün hangi saati baz alınmalı?">
+                            <label>Start Time</label>
+                            <input type="time" id="taskStartTime" class="scan-input" value="03:00" required title="What time of day should be used as the baseline?">
                         </div>
                         <div class="form-group" id="taskDaemonGroup" style="display: none; grid-column: span 2;">
-                            <label>Çalışma Modu</label>
+                            <label>Operating Mode</label>
                             <div style="height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 12px; background: rgba(191, 90, 242, 0.12); border: 1px solid rgba(191, 90, 242, 0.35); border-radius: 6px; color: #e49bff; font-size: 12px; font-weight: 600;">
-                                <span>&#129416;</span> Sürekli Dinleme Modu (Açık / Kapalı)
+                                <span>&#129416;</span> Continuous Capture Mode (On / Off)
                             </div>
                         </div>
                         <div>
                             <button type="submit" class="btn-scan" style="width: 100%;">
-                                <span id="taskSubmitBtnText">&#10133; Görevi Planla</span>
+                                <span id="taskSubmitBtnText">&#10133; Schedule Task</span>
                             </button>
                         </div>
                     </div>
 
-                    <!-- Wireshark Tarzı Pasif Paket Dinleme Seçeneği -->
+                    <!-- Wireshark-Style Passive Packet Sniffing Option -->
                     <div style="margin-top: 14px; padding: 10px 14px; background: rgba(255,255,255,0.025); border: 1px solid var(--border); border-radius: 8px; display: flex; align-items: center; justify-content: space-between;">
                         <div style="display: flex; align-items: center; gap: 10px;">
                             <span style="font-size: 22px;">&#129416;</span>
                             <div>
-                                <strong style="font-size: 13.5px; color: #fff;">Pasif Paket Dinleme (Wireshark / Promiscuous Sniffing)</strong>
+                                <strong style="font-size: 13.5px; color: #fff;">Passive Packet Sniffing (Wireshark / Promiscuous Mode)</strong>
                                 <span style="display: block; font-size: 11.5px; color: var(--text-secondary); margin-top: 2px;">
-                                    Bu seçenek açıkken periyodik zamanlama devre dışı kalır; görev kesintisiz çalışan bir <strong>Açık / Kapalı</strong> dinleme servisine dönüşür. Yakalanan paketler Ağ Topolojisi segmentleriyle otomatik eşleştirilir.
+                                    When enabled, periodic scheduling is disabled and the task becomes a continuous <strong>On / Off</strong> capture service. Captured packets are automatically mapped to Network Topology segments.
                                 </span>
                             </div>
                         </div>
@@ -8528,19 +8617,19 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 </form>
             </div>
 
-            <!-- Planlı Görevler Tablosu -->
+            <!-- Scheduled Tasks Table -->
             <div class="table-container">
                 <table>
                     <thead>
                         <tr>
-                            <th>Görev Adı</th>
-                            <th>IP Bloğu / Hedef</th>
-                            <th>Portlar</th>
-                            <th>Zamanlama & Saat</th>
-                            <th>Son Çalışma</th>
-                            <th>Sonraki Çalışma</th>
-                            <th>Durum</th>
-                            <th>Aksiyonlar</th>
+                            <th>Task Name</th>
+                            <th>IP Block / Target</th>
+                            <th>Ports</th>
+                            <th>Schedule & Time</th>
+                            <th>Last Run</th>
+                            <th>Next Run</th>
+                            <th>Status</th>
+                            <th>Actions</th>
                         </tr>
                     </thead>
                     <tbody id="tasksTableBody">
@@ -8548,7 +8637,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             <td colspan="8">
                                 <div class="empty-state">
                                     <div class="empty-state-icon">&#128339;</div>
-                                    <p>Henüz planlanmış bir ağ tarama görevi bulunmuyor.</p>
+                                    <p>No network scan tasks scheduled yet.</p>
                                 </div>
                             </td>
                         </tr>
@@ -8558,101 +8647,101 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         </div>
 
         <!-- ============================================================ -->
-        <!-- GÖRÜNÜM: HNDL SİNYAL İZLEME (FAZ 1: CT LOG İZLEME)            -->
+        <!-- VIEW: HNDL SIGNAL MONITOR (PHASE 1: CT LOG MONITORING)       -->
         <!-- ============================================================ -->
         <div id="view-hndl-signals" class="view-panel">
             <div class="scan-box" style="padding: 24px;">
                 <div class="scan-header" style="margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px;">
                     <div>
                         <h2 style="font-size: 20px; font-weight: 700; color: #fff; margin: 0 0 6px 0; display: flex; align-items: center; gap: 8px;">
-                            <span>&#9889;</span> HNDL Sinyal İzleme & Tehdit Korelasyonu
+                            <span>&#9889;</span> HNDL Signal Monitor & Threat Correlation
                         </h2>
                         <p style="font-size: 13px; color: var(--text-muted); margin: 0;">
-                            Kurumsal domain'ler için gerçek zamanlı Certificate Transparency (CT) log akışı, CDN/Cloud filtreleme ve CBOM zafiyet korelasyonu.
+                            Real-time Certificate Transparency (CT) log stream, CDN/Cloud filtering, and CBOM vulnerability correlation for enterprise domains.
                         </p>
                     </div>
                     <div style="display: flex; gap: 10px; align-items: center;">
-                        <button type="button" class="btn-preset" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; border-color: rgba(0, 229, 255, 0.4); color: var(--accent-cyan); cursor: pointer;" onclick="fetchHndlData(true)" title="Sinyalleri Şimdi Yenile">
-                            <span>&#8635;</span> Yenile
+                        <button type="button" class="btn-preset" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; border-color: rgba(0, 229, 255, 0.4); color: var(--accent-cyan); cursor: pointer;" onclick="fetchHndlData(true)" title="Refresh Signals Now">
+                            <span>&#8635;</span> Refresh
                         </button>
-                        <button type="button" class="btn-preset" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; border-color: rgba(191, 90, 242, 0.5); color: #bf5af2; background: rgba(191, 90, 242, 0.08); cursor: pointer;" onclick="openTestSignalModal()" title="Sentetik Test Sinyali Üret">
-                            <span>&#129514;</span> Test Sinyali Üret
+                        <button type="button" class="btn-preset" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; border-color: rgba(191, 90, 242, 0.5); color: #bf5af2; background: rgba(191, 90, 242, 0.08); cursor: pointer;" onclick="openTestSignalModal()" title="Generate Synthetic Test Signal">
+                            <span>&#129514;</span> Generate Test Signal
                         </button>
-                        <button type="button" class="btn-clear" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer;" onclick="clearHndlEvents()" title="Tüm Olay Kayıtlarını Temizle">
-                            <span>&#128465;</span> Kayıtları Temizle
+                        <button type="button" class="btn-clear" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer;" onclick="clearHndlEvents()" title="Clear All Event Logs">
+                            <span>&#128465;</span> Clear Logs
                         </button>
                     </div>
                 </div>
 
-                <!-- KPI ve Kalp Atışı (Heartbeat) Barı -->
+                <!-- KPI & Heartbeat Bar -->
                 <div class="metrics-grid" style="grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; margin-bottom: 22px;">
                     <div class="metric-card" style="padding: 16px;">
-                        <div class="metric-title" style="font-size: 12px;">Certstream Durumu</div>
+                        <div class="metric-title" style="font-size: 12px;">Certstream Status</div>
                         <div class="metric-value" id="hndlEngineStatusBadge" style="font-size: 15px; margin-top: 6px;">
-                            <span class="status-pill pill-compliant">&#9679; Bağlanıyor...</span>
+                            <span class="status-pill pill-compliant">&#9679; Connecting...</span>
                         </div>
                         <div id="hndlEngineLabel" style="font-size: 11px; color: var(--text-muted); margin-top: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">-</div>
                     </div>
                     <div class="metric-card" style="padding: 16px;">
-                        <div class="metric-title" style="font-size: 12px;">Son Kalp Atışı (Heartbeat)</div>
+                        <div class="metric-title" style="font-size: 12px;">Last Heartbeat</div>
                         <div class="metric-value" id="hndlLastHeartbeat" style="font-size: 14px; margin-top: 6px; color: var(--accent-cyan); font-family: monospace;">-</div>
-                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">Sessiz arıza koruması aktif</div>
+                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">Silent failure protection active</div>
                     </div>
                     <div class="metric-card" style="padding: 16px;">
-                        <div class="metric-title" style="font-size: 12px;">Taranan Sertifika</div>
+                        <div class="metric-title" style="font-size: 12px;">Scanned Certificates</div>
                         <div class="metric-value" id="hndlProcessedCount" style="font-size: 22px; color: #fff;">0</div>
-                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">Global CT veri akışı</div>
+                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">Global CT data stream</div>
                     </div>
                     <div class="metric-card" style="padding: 16px;">
-                        <div class="metric-title" style="font-size: 12px;">Eşleşen Domain</div>
+                        <div class="metric-title" style="font-size: 12px;">Matched Domains</div>
                         <div class="metric-value" id="hndlMatchesCount" style="font-size: 22px; color: #ff9500;">0</div>
-                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">İzlenen kurum domaini</div>
+                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">Monitored enterprise domain</div>
                     </div>
                     <div class="metric-card" style="padding: 16px;">
-                        <div class="metric-title" style="font-size: 12px;">Kritik HNDL Alarmı</div>
+                        <div class="metric-title" style="font-size: 12px;">Critical HNDL Alerts</div>
                         <div class="metric-value" id="hndlAlertsCount" style="font-size: 22px; color: #ff3b30;">0</div>
-                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">Beklenmeyen CA (Yetkisiz)</div>
+                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">Unexpected CA (Unauthorized)</div>
                     </div>
                 </div>
 
-                <!-- Yüksek Öncelikli Alarm Kutusu (Eğer varsa) -->
+                <!-- High Priority Alert Box (If Any) -->
                 <div id="hndlAlertsSection" style="display: none; margin-bottom: 22px;">
                     <div style="background: rgba(255, 59, 48, 0.08); border: 1px solid rgba(255, 59, 48, 0.4); border-radius: 10px; padding: 16px;">
                         <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
                             <h4 style="margin: 0; color: #ff3b30; font-size: 15px; display: flex; align-items: center; gap: 8px;">
-                                <span>&#9888;</span> Aktif HNDL Alarmları (CBOM Kripto Korelasyonu)
+                                <span>&#9888;</span> Active HNDL Alerts (CBOM Crypto Correlation)
                             </h4>
-                            <span class="status-pill pill-hndl" id="hndlActiveAlertsCountBadge">0 Alarm</span>
+                            <span class="status-pill pill-hndl" id="hndlActiveAlertsCountBadge">0 Alerts</span>
                         </div>
                         <div id="hndlAlertsList" style="display: flex; flex-direction: column; gap: 8px;"></div>
                     </div>
                 </div>
 
-                <!-- Canlı Olay Akışı Tablosu -->
+                <!-- Live Event Stream Table -->
                 <div style="background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; padding: 18px;">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
                         <h3 style="margin: 0; font-size: 15px; color: #fff; display: flex; align-items: center; gap: 8px;">
-                            <span>&#128225;</span> Yakalanan CT Olayları & Sertifika Günlüğü
+                            <span>&#128225;</span> Captured CT Events & Certificate Log
                         </h3>
                         <div class="filter-tabs-bar" style="margin-bottom: 0;">
-                            <button class="filter-tab active" id="btnCtFilterAll" onclick="setCtFilter('ALL')">Tüm Olaylar</button>
-                            <button class="filter-tab tab-hndl" id="btnCtFilterAnomalies" onclick="setCtFilter('ANOMALIES')">&#9888; Yalnızca Alarmlar</button>
+                            <button class="filter-tab active" id="btnCtFilterAll" onclick="setCtFilter('ALL')">All Events</button>
+                            <button class="filter-tab tab-hndl" id="btnCtFilterAnomalies" onclick="setCtFilter('ANOMALIES')">&#9888; Alerts Only</button>
                         </div>
                     </div>
                     <div class="table-container">
                         <table>
                             <thead>
                                 <tr>
-                                    <th>Zaman (UTC)</th>
-                                    <th>Hedef Domain</th>
-                                    <th>Veren Sertifika Otoritesi (CA)</th>
-                                    <th>Kaynak</th>
-                                    <th>Filtre Durumu</th>
-                                    <th>CBOM Korelasyonu</th>
+                                    <th>Time (UTC)</th>
+                                    <th>Target Domain</th>
+                                    <th>Issuing Certificate Authority (CA)</th>
+                                    <th>Source</th>
+                                    <th>Filter Status</th>
+                                    <th>CBOM Correlation</th>
                                 </tr>
                             </thead>
                             <tbody id="ctEventsTbody">
-                                <tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 30px;">Henüz kaydedilmiş bir CT sinyali bulunmuyor.</td></tr>
+                                <tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 30px;">No CT signals recorded yet.</td></tr>
                             </tbody>
                         </table>
                     </div>
@@ -8661,111 +8750,111 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         </div>
 
         <!-- ============================================================ -->
-        <!-- GÖRÜNÜM: BGP ROTA & ANOMALİ İZLEME (FAZ 2)                  -->
+        <!-- VIEW: BGP ROUTE & ANOMALY MONITORING (PHASE 2)               -->
         <!-- ============================================================ -->
         <div id="view-bgp-monitor" class="view-panel">
             <div class="scan-box" style="padding: 24px;">
                 <div class="scan-header" style="margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px;">
                     <div>
                         <h2 style="font-size: 20px; font-weight: 700; color: #fff; margin: 0 0 6px 0; display: flex; align-items: center; gap: 8px;">
-                            <span>&#127760;</span> BGP Rota & Anomali İzleme (Faz 2: Agentless Hijack Radarı)
+                            <span>&#127760;</span> BGP Route & Anomaly Monitoring (Phase 2: Agentless Hijack Radar)
                         </h2>
                         <p style="font-size: 13px; color: var(--text-muted); margin: 0;">
-                            Kurumsal IP prefix'leri için RIPE RIS Live tabanlı küresel BGP telemetrisi, RPKI ROA doğrulaması, Subprefix tespiti, kademeli dwell time ve CBOM HNDL zafiyet korelasyonu.
+                            Global RIPE RIS Live BGP telemetry, RPKI ROA validation, subprefix detection, tiered dwell time, and CBOM HNDL vulnerability correlation for enterprise IP prefixes.
                         </p>
                     </div>
                     <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-                        <button type="button" class="btn-preset" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; border-color: rgba(0, 229, 255, 0.4); color: var(--accent-cyan); cursor: pointer;" onclick="fetchBgpData(true)" title="BGP Sinyallerini Yenile">
-                            <span>&#8635;</span> Yenile
+                        <button type="button" class="btn-preset" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; border-color: rgba(0, 229, 255, 0.4); color: var(--accent-cyan); cursor: pointer;" onclick="fetchBgpData(true)" title="Refresh BGP Signals">
+                            <span>&#8635;</span> Refresh
                         </button>
-                        <button type="button" class="btn-preset" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; border-color: rgba(191, 90, 242, 0.5); color: #bf5af2; background: rgba(191, 90, 242, 0.08); cursor: pointer;" onclick="openBgpTestModal()" title="BGP Senaryosu Simüle Et">
-                            <span>&#129514;</span> BGP Senaryosu Test Et
+                        <button type="button" class="btn-preset" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; border-color: rgba(191, 90, 242, 0.5); color: #bf5af2; background: rgba(191, 90, 242, 0.08); cursor: pointer;" onclick="openBgpTestModal()" title="Simulate BGP Scenario">
+                            <span>&#129514;</span> Test BGP Scenario
                         </button>
-                        <button type="button" class="btn-clear" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer;" onclick="clearBgpEventsData()" title="Olay Kayıtlarını Temizle">
-                            <span>&#128465;</span> Kayıtları Temizle
+                        <button type="button" class="btn-clear" style="padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer;" onclick="clearBgpEventsData()" title="Clear Event Logs">
+                            <span>&#128465;</span> Clear Logs
                         </button>
                     </div>
                 </div>
 
-                <!-- KPI ve Sağlık Barı -->
+                <!-- KPI & Health Bar -->
                 <div class="metrics-grid" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-bottom: 22px;">
                     <div class="metric-card" style="padding: 16px;">
-                        <div class="metric-title" style="font-size: 12px;">RIPE RIS Live Durumu</div>
+                        <div class="metric-title" style="font-size: 12px;">RIPE RIS Live Status</div>
                         <div class="metric-value" id="bgpEngineStatusBadge" style="font-size: 14px; margin-top: 6px;">
-                            <span class="status-pill pill-compliant">&#9679; Canlı Stream</span>
+                            <span class="status-pill pill-compliant">&#9679; Live Stream</span>
                         </div>
                         <div id="bgpEngineLabel" style="font-size: 11px; color: var(--text-muted); margin-top: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">RIPE RIS Stream</div>
                     </div>
                     <div class="metric-card" style="padding: 16px;">
-                        <div class="metric-title" style="font-size: 12px;">İzlenen Kurumsal Prefix</div>
+                        <div class="metric-title" style="font-size: 12px;">Monitored Enterprise Prefixes</div>
                         <div class="metric-value" id="bgpPrefixesCount" style="font-size: 22px; color: var(--accent-cyan);">0</div>
-                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">Tanımlı CIDR bloğu</div>
+                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">Defined CIDR blocks</div>
                     </div>
                     <div class="metric-card" style="padding: 16px;">
-                        <div class="metric-title" style="font-size: 12px;">Aktif Hijack / HNDL Riski</div>
+                        <div class="metric-title" style="font-size: 12px;">Active Hijack / HNDL Risk</div>
                         <div class="metric-value" id="bgpHijacksCount" style="font-size: 22px; color: #ff3b30;">0</div>
-                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">Kritik yönlendirme ihlali</div>
+                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">Critical routing violations</div>
                     </div>
                     <div class="metric-card" style="padding: 16px;">
-                        <div class="metric-title" style="font-size: 12px;">CBOM Dışı Varlıklar</div>
+                        <div class="metric-title" style="font-size: 12px;">Non-CBOM Assets</div>
                         <div class="metric-value" id="bgpShadowItCount" style="font-size: 22px; color: #ff9500;">0</div>
-                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">Gölge IT İnceleme Kuyruğu</div>
+                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">Shadow IT Review Queue</div>
                     </div>
                     <div class="metric-card" style="padding: 16px;">
-                        <div class="metric-title" style="font-size: 12px;">RPKI Geçersiz (Invalid)</div>
+                        <div class="metric-title" style="font-size: 12px;">RPKI Invalid</div>
                         <div class="metric-value" id="bgpRpkiInvalidCount" style="font-size: 22px; color: #bf5af2;">0</div>
-                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">ROA kuralı ihlali</div>
+                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">ROA policy violations</div>
                     </div>
                     <div class="metric-card" style="padding: 16px;">
-                        <div class="metric-title" style="font-size: 12px;">CDN Anycast Muafiyeti</div>
+                        <div class="metric-title" style="font-size: 12px;">CDN Anycast Exemption</div>
                         <div class="metric-value" id="bgpCdnExemptCount" style="font-size: 22px; color: #30d158;">0</div>
-                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">Onaylı bulut sağlayıcı</div>
+                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">Approved cloud providers</div>
                     </div>
                 </div>
 
-                <!-- Yüksek Öncelikli Alarm Bölümü -->
+                <!-- High Priority Alert Section -->
                 <div id="bgpAlertsSection" style="display: none; margin-bottom: 22px;">
                     <div style="background: rgba(255, 59, 48, 0.08); border: 1px solid rgba(255, 59, 48, 0.4); border-radius: 10px; padding: 16px;">
                         <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
                             <h4 style="margin: 0; color: #ff3b30; font-size: 15px; display: flex; align-items: center; gap: 8px;">
-                                <span>&#9888;</span> Aktif BGP Hijack & HNDL Yönlendirme Alarmları
+                                <span>&#9888;</span> Active BGP Hijack & HNDL Routing Alerts
                             </h4>
-                            <span class="status-pill pill-critical" id="bgpActiveAlertsCountBadge">0 Kritik Alarm</span>
+                            <span class="status-pill pill-critical" id="bgpActiveAlertsCountBadge">0 Critical Alerts</span>
                         </div>
                         <div id="bgpAlertsList" style="display: flex; flex-direction: column; gap: 8px;"></div>
                     </div>
                 </div>
 
-                <!-- Canlı BGP Olay Akışı Tablosu -->
+                <!-- Live BGP Event Stream Table -->
                 <div style="background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; padding: 18px;">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
                         <h3 style="margin: 0; font-size: 15px; color: #fff; display: flex; align-items: center; gap: 8px;">
-                            <span>&#127760;</span> BGP Telemetri & Anomali Tablosu
+                            <span>&#127760;</span> BGP Telemetry & Anomaly Table
                         </h3>
                         <div class="filter-tabs-bar" style="margin-bottom: 0;">
-                            <button class="filter-tab active" id="btnBgpFilterAll" onclick="setBgpFilter('ALL')">Tüm Olaylar</button>
-                            <button class="filter-tab tab-hndl" id="btnBgpFilterHijacks" onclick="setBgpFilter('HIJACKS')">&#9888; Kritik Hijack</button>
-                            <button class="filter-tab tab-review" id="btnBgpFilterShadow" onclick="setBgpFilter('SHADOW_IT')">&#9889; Gölge IT Kuyruğu</button>
-                            <button class="filter-tab tab-ops" id="btnBgpFilterRpki" onclick="setBgpFilter('RPKI_INVALID')">RPKI Geçersiz</button>
-                            <button class="filter-tab tab-compliant" id="btnBgpFilterCdn" onclick="setBgpFilter('CDN_EXEMPT')">CDN Muaf</button>
+                            <button class="filter-tab active" id="btnBgpFilterAll" onclick="setBgpFilter('ALL')">All Events</button>
+                            <button class="filter-tab tab-hndl" id="btnBgpFilterHijacks" onclick="setBgpFilter('HIJACKS')">&#9888; Critical Hijack</button>
+                            <button class="filter-tab tab-review" id="btnBgpFilterShadow" onclick="setBgpFilter('SHADOW_IT')">&#9889; Shadow IT Queue</button>
+                            <button class="filter-tab tab-ops" id="btnBgpFilterRpki" onclick="setBgpFilter('RPKI_INVALID')">RPKI Invalid</button>
+                            <button class="filter-tab tab-compliant" id="btnBgpFilterCdn" onclick="setBgpFilter('CDN_EXEMPT')">CDN Exempt</button>
                         </div>
                     </div>
                     <div class="table-container">
                         <table>
                             <thead>
                                 <tr>
-                                    <th>Zaman (UTC)</th>
-                                    <th>Anons Edilen Prefix</th>
-                                    <th>Origin ASN (Beklenen vs Anons)</th>
-                                    <th>RPKI Durumu</th>
+                                    <th>Time (UTC)</th>
+                                    <th>Announced Prefix</th>
+                                    <th>Origin ASN (Expected vs Announced)</th>
+                                    <th>RPKI Status</th>
                                     <th>Subprefix?</th>
-                                    <th>CBOM & HNDL Korelasyonu</th>
-                                    <th>Kuyruk / Durum</th>
-                                    <th>İşlem</th>
+                                    <th>CBOM & HNDL Correlation</th>
+                                    <th>Queue / Status</th>
+                                    <th>Action</th>
                                 </tr>
                             </thead>
                             <tbody id="bgpEventsTbody">
-                                <tr><td colspan="8" style="text-align: center; color: var(--text-muted); padding: 30px;">Henüz kaydedilmiş bir BGP sinyali bulunmuyor.</td></tr>
+                                <tr><td colspan="8" style="text-align: center; color: var(--text-muted); padding: 30px;">No BGP signals recorded yet.</td></tr>
                             </tbody>
                         </table>
                     </div>
@@ -8773,65 +8862,65 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             </div>
         </div>
 
-        <!-- GÖRÜNÜM 3: KULLANICI AYARLARI -->
+        <!-- VIEW 3: USER SETTINGS -->
         <div id="view-user-settings" class="view-panel">
             <div class="scan-box">
                 <div class="scan-header">
-                    <h2><span>&#128100;</span> Yeni Kullanıcı Oluştur (Argon2id Korumalı)</h2>
+                    <h2><span>&#128100;</span> Create New User (Argon2id Protected)</h2>
                     <span class="status-pill pill-compliant">Argon2id RFC 9106</span>
                 </div>
                 <p style="font-size: 13px; color: var(--text-secondary); margin-bottom: 20px;">
-                    Platforma erişim sağlayacak güvenlik uzmanları ve analistler için hesap oluşturun. Tüm şifreler doğrudan Argon2id algoritmasıyla hash'lenir.
+                    Create accounts for security engineers and analysts accessing the platform. All passwords are hashed directly using the Argon2id algorithm.
                 </p>
                 <form onsubmit="handleAddUser(event)">
                     <div class="task-form-grid" style="grid-template-columns: 1fr 1fr 1fr auto;">
                         <div class="form-group">
-                            <label>Kullanıcı Adı</label>
-                            <input type="text" id="newUsername" class="scan-input" placeholder="Örn: secops, analist_ali" required autocomplete="off">
+                            <label>Username</label>
+                            <input type="text" id="newUsername" class="scan-input" placeholder="e.g., secops, analyst_alex" required autocomplete="off">
                         </div>
                         <div class="form-group">
-                            <label>Şifre</label>
-                            <input type="password" id="newPassword" class="scan-input" placeholder="En az 6 karakter" required autocomplete="new-password">
+                            <label>Password</label>
+                            <input type="password" id="newPassword" class="scan-input" placeholder="At least 6 characters" required autocomplete="new-password">
                         </div>
                         <div class="form-group">
-                            <label>Yetki Rolü</label>
+                            <label>Access Role</label>
                             <select id="newUserRole" class="task-select">
-                                <option value="Sistem Yöneticisi (Admin)">Sistem Yöneticisi (Admin)</option>
-                                <option value="Güvenlik Uzmanı (Analist)" selected>Güvenlik Uzmanı (Analist)</option>
-                                <option value="Denetçi (Read-Only)">Denetçi (Salt Okunur)</option>
+                                <option value="System Administrator (Admin)">System Administrator (Admin)</option>
+                                <option value="Security Analyst" selected>Security Analyst</option>
+                                <option value="Auditor (Read-Only)">Auditor (Read-Only)</option>
                             </select>
                         </div>
                         <div>
                             <button type="submit" class="btn-scan" style="width: 100%;">
-                                <span>&#10133;</span> Kullanıcı Ekle
+                                <span>&#10133;</span> Add User
                             </button>
                         </div>
                     </div>
                 </form>
             </div>
 
-            <!-- Mevcut Kullanıcılar Listesi -->
+            <!-- Registered Users List -->
             <div class="table-container">
                 <div style="padding: 16px 20px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center;">
                     <h3 style="font-size: 15px; color: #fff; margin: 0; display: flex; align-items: center; gap: 8px;">
-                        <span>&#128101;</span> Kayıtlı Kullanıcı Hesapları
+                        <span>&#128101;</span> Registered User Accounts
                     </h3>
-                    <span style="font-size: 12px; color: var(--text-muted);">Argon2id Bellek-Sert KDF Korumalı</span>
+                    <span style="font-size: 12px; color: var(--text-muted);">Argon2id Memory-Hard KDF Protected</span>
                 </div>
                 <table>
                     <thead>
                         <tr>
-                            <th>Kullanıcı Adı</th>
-                            <th>Rol / Yetki</th>
-                            <th>Oluşturulma Tarihi</th>
-                            <th>Hesap Durumu</th>
-                            <th>İşlemler</th>
+                            <th>Username</th>
+                            <th>Role / Privileges</th>
+                            <th>Created At</th>
+                            <th>Account Status</th>
+                            <th>Actions</th>
                         </tr>
                     </thead>
                     <tbody id="usersTableBody">
                         <tr>
                             <td colspan="5" style="text-align: center; padding: 24px; color: var(--text-muted);">
-                                Kullanıcılar yükleniyor...
+                                Loading users...
                             </td>
                         </tr>
                     </tbody>
@@ -8839,163 +8928,163 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             </div>
         </div>
 
-        <!-- GÖRÜNÜM 4: KMS / HSM & KRİPTOGRAFİ YÖNETİMİ -->
+        <!-- VIEW 4: KMS / HSM & CRYPTOGRAPHY MANAGEMENT -->
         <div id="view-kms-settings" class="view-panel">
             <div class="scan-box">
                 <div class="scan-header">
-                    <h2><span>&#128272;</span> KMS / HSM Anahtar Yönetimi & Post-Kuantum Güvenlik Mimarisi</h2>
+                    <h2><span>&#128272;</span> KMS / HSM Key Management & Post-Quantum Security Architecture</h2>
                     <span class="status-pill pill-compliant">FIPS 140-3 L3 Emulated</span>
                 </div>
                 <p style="font-size: 13px; color: var(--text-secondary); margin-bottom: 20px;">
-                    Panoptext.Q platformunun aktif kriptografik altyapısı, donanım seviyesinde anahtar güvenliği (KMS/HSM), TLS 1.3 post-kuantum hibrit anahtar değişimi ve zarf şifreleme (Envelope Encryption) durumu.
+                    Active cryptographic infrastructure of the Panoptext.Q platform, including hardware-grade key security (KMS/HSM), TLS 1.3 post-quantum hybrid key exchange, and envelope encryption status.
                 </p>
 
                 <div class="kms-spec-grid">
                     <div class="kms-spec-box">
-                        <div class="kms-spec-title">TLS Taşıma Güvenliği</div>
-                        <div class="kms-spec-val" style="color: #4cd964;">TLS 1.3 (Zorunlu)</div>
-                        <div class="kms-spec-sub">TLS 1.0, 1.1, 1.2 & Statik RSA Devre Dışı</div>
+                        <div class="kms-spec-title">TLS Transport Security</div>
+                        <div class="kms-spec-val" style="color: #4cd964;">TLS 1.3 (Enforced)</div>
+                        <div class="kms-spec-sub">TLS 1.0, 1.1, 1.2 & Static RSA Disabled</div>
                     </div>
                     <div class="kms-spec-box">
-                        <div class="kms-spec-title">PQC Hibrit Anahtar Takası</div>
+                        <div class="kms-spec-title">PQC Hybrid Key Exchange</div>
                         <div class="kms-spec-val" style="color: var(--accent-cyan);">X25519MLKEM768</div>
-                        <div class="kms-spec-sub">NIST FIPS 203 (ML-KEM-768) + X25519 Hibrit</div>
+                        <div class="kms-spec-sub">NIST FIPS 203 (ML-KEM-768) + X25519 Hybrid</div>
                     </div>
                     <div class="kms-spec-box">
-                        <div class="kms-spec-title">Simetrik Oturum & Veri Şifreleme</div>
+                        <div class="kms-spec-title">Symmetric Session & Data Encryption</div>
                         <div class="kms-spec-val" style="color: #fff;">AES-256-GCM</div>
-                        <div class="kms-spec-sub">TLS_AES_256_GCM_SHA384 (Grover Korumalı)</div>
+                        <div class="kms-spec-sub">TLS_AES_256_GCM_SHA384 (Grover-Resistant)</div>
                     </div>
                     <div class="kms-spec-box">
-                        <div class="kms-spec-title">Parola Türetme Algoritması (KDF)</div>
+                        <div class="kms-spec-title">Key Derivation Function (KDF)</div>
                         <div class="kms-spec-val" style="color: #4cd964;">Argon2id (RFC 9106)</div>
-                        <div class="kms-spec-sub">64 MB Bellek Sertliği, 2 İterasyon, p=1</div>
+                        <div class="kms-spec-sub">64 MB Memory-Hard, 2 Iterations, p=1</div>
                     </div>
                     <div class="kms-spec-box">
                         <div class="kms-spec-title">KMS Master Key (KEK) ID</div>
-                        <div class="kms-spec-val" id="kmsKeyId" style="font-family: monospace; font-size: 12px; color: #fff;">Yükleniyor...</div>
-                        <div class="kms-spec-sub" id="kmsKeyRotated">Rotasyon: İlk Kurulum</div>
+                        <div class="kms-spec-val" id="kmsKeyId" style="font-family: monospace; font-size: 12px; color: #fff;">Loading...</div>
+                        <div class="kms-spec-sub" id="kmsKeyRotated">Rotation: Initial Setup</div>
                     </div>
                     <div class="kms-spec-box">
-                        <div class="kms-spec-title">Zarf Şifreleme & Kripto İşlem Sayısı</div>
-                        <div class="kms-spec-val" id="kmsOpsCount" style="color: var(--accent-cyan);">0 İşlem</div>
+                        <div class="kms-spec-title">Envelope Encryption & Crypto Operations</div>
+                        <div class="kms-spec-val" id="kmsOpsCount" style="color: var(--accent-cyan);">0 Ops</div>
                         <div class="kms-spec-sub">AES-256-GCM DEK Wrapping</div>
                     </div>
                 </div>
 
                 <div style="display: flex; gap: 12px; align-items: center; margin-top: 10px;">
                     <button type="button" class="btn-scan" onclick="triggerKeyRotation()">
-                        <span>&#128260;</span> Master KEK Anahtarını Döndür (Rotate Key)
+                        <span>&#128260;</span> Rotate Master KEK Key
                     </button>
                     <span style="font-size: 12px; color: var(--text-muted);">
-                        * Anahtar döndürme işlemi yeni bir 256-bit KEK üretir ve denetim günlüğüne yazar.
+                        * Key rotation generates a new 256-bit KEK and records it in the audit trail.
                     </span>
                 </div>
             </div>
 
-            <!-- KMS Audit Log Tablosu -->
+            <!-- KMS Audit Log Table -->
             <div class="table-container">
                 <div style="padding: 16px 20px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center;">
                     <h3 style="font-size: 15px; color: #fff; margin: 0; display: flex; align-items: center; gap: 8px;">
-                        <span>&#128220;</span> KMS / HSM Kriptografik Denetim Günlüğü (Audit Trail)
+                        <span>&#128220;</span> KMS / HSM Cryptographic Audit Trail
                     </h3>
-                    <span style="font-size: 12px; color: var(--text-muted);">Değiştirilemez İşlem Kaydı</span>
+                    <span style="font-size: 12px; color: var(--text-muted);">Immutable Operation Log</span>
                 </div>
                 <table>
                     <thead>
                         <tr>
-                            <th>Zaman Damgası (UTC)</th>
-                            <th>İşlem (Action)</th>
-                            <th>Anahtar ID</th>
-                            <th>İşlem Detayları</th>
+                            <th>Timestamp (UTC)</th>
+                            <th>Action</th>
+                            <th>Key ID</th>
+                            <th>Operation Details</th>
                         </tr>
                     </thead>
                     <tbody id="kmsAuditTableBody">
                         <tr>
-                            <td colspan="4" style="text-align:center; padding:24px; color:var(--text-muted);">Günlük kayıtları yükleniyor...</td>
+                            <td colspan="4" style="text-align:center; padding:24px; color:var(--text-muted);">Loading audit logs...</td>
                         </tr>
                     </tbody>
                 </table>
             </div>
         </div>
 
-        <!-- GÖRÜNÜM: AĞ TOPOLOJİSİ & SEGMENT YÖNETİMİ -->
+        <!-- VIEW: NETWORK TOPOLOGY & SEGMENT MANAGEMENT -->
         <div id="view-topology-settings" class="view-panel">
             <div class="scan-box">
                 <div class="scan-header">
-                    <h2><span>&#127760;</span> Kurumsal Ağ Topolojisi & CIDR Segment Yönetimi</h2>
+                    <h2><span>&#127760;</span> Enterprise Network Topology & CIDR Segment Management</h2>
                     <button type="button" class="btn-scan" onclick="openCreateTopologyModal()">
-                        <span>&#10133;</span> Yeni Ağ Segmenti Ekle
+                        <span>&#10133;</span> Add New Network Segment
                     </button>
                 </div>
                 <p style="font-size: 13px; color: var(--text-secondary); margin-bottom: 20px; line-height: 1.5;">
-                    Kurumunuza ait IP ve CIDR bloklarını (ör. "OT Ağı", "İstanbul Ofis Ağı", "DMZ Segmenti") tanımlayın.
-                    Wireshark tarzı pasif paket dinleme veya aktif tarama görevlerinde yakalanan kaynak IP'ler bu segmentlerle otomatik eşleştirilir.
-                    Eşleşmeyen yabancı paketler <strong style="color: #ff9f0a;">Analist Kuyruğu</strong>'na alınarak AI anomalisi olarak raporlanır.
+                    Define your organization's IP and CIDR blocks (e.g., "OT Network", "HQ Office Network", "DMZ Segment").
+                    Source IPs captured during Wireshark-style passive packet sniffing or active scan tasks are automatically matched to these segments.
+                    Unmatched foreign packets are routed to the <strong style="color: #ff9f0a;">Analyst Queue</strong> and reported as AI anomalies.
                 </p>
 
-                <!-- Topoloji İstatistikleri -->
+                <!-- Topology Statistics -->
                 <div class="kms-spec-grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-bottom: 20px;">
                     <div class="kms-spec-box">
-                        <div class="kms-spec-title">Toplam Tanımlı Segment</div>
-                        <div class="kms-spec-val" id="topoTotalCount" style="color: var(--accent-cyan);">0 Segment</div>
-                        <div class="kms-spec-sub">Kurumsal Harita</div>
+                        <div class="kms-spec-title">Total Defined Segments</div>
+                        <div class="kms-spec-val" id="topoTotalCount" style="color: var(--accent-cyan);">0 Segments</div>
+                        <div class="kms-spec-sub">Enterprise Map</div>
                     </div>
                     <div class="kms-spec-box">
-                        <div class="kms-spec-title">Kapsanan IP Alanı</div>
-                        <div class="kms-spec-val" id="topoTotalIps" style="color: #4cd964;">0 Adres</div>
-                        <div class="kms-spec-sub">CIDR Toplamı</div>
+                        <div class="kms-spec-title">Covered IP Space</div>
+                        <div class="kms-spec-val" id="topoTotalIps" style="color: #4cd964;">0 Addresses</div>
+                        <div class="kms-spec-sub">Total CIDR Range</div>
                     </div>
                     <div class="kms-spec-box">
-                        <div class="kms-spec-title">Kritik / OT Segmentleri</div>
-                        <div class="kms-spec-val" id="topoOtCount" style="color: #ff9f0a;">0 Segment</div>
-                        <div class="kms-spec-sub">Yüksek Öncelikli Kapsam</div>
+                        <div class="kms-spec-title">Critical / OT Segments</div>
+                        <div class="kms-spec-val" id="topoOtCount" style="color: #ff9f0a;">0 Segments</div>
+                        <div class="kms-spec-sub">High-Priority Scope</div>
                     </div>
                     <div class="kms-spec-box">
-                        <div class="kms-spec-title">Pasif Dinleme Modu</div>
+                        <div class="kms-spec-title">Passive Capture Mode</div>
                         <div class="kms-spec-val" style="color: #bf5af2;">Wireshark Promiscuous</div>
-                        <div class="kms-spec-sub">Canlı TLS Handshake Tespiti</div>
+                        <div class="kms-spec-sub">Live TLS Handshake Detection</div>
                     </div>
                 </div>
 
-                <!-- Pasif Paket Dinleme & Canlı Eşleştirme Test Paneli -->
+                <!-- Passive Packet Sniffing & Live Matching Test Panel -->
                 <div style="background: rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; margin-bottom: 24px;">
                     <h3 style="font-size: 14px; color: #fff; margin: 0 0 8px 0; display: flex; align-items: center; gap: 8px;">
-                        <span>&#129416;</span> Pasif Paket Dinleme & Topoloji Eşleştirme Canlı Simülatörü
+                        <span>&#129416;</span> Passive Packet Sniffing & Topology Matching Live Simulator
                     </h3>
                     <p style="font-size: 12px; color: var(--text-secondary); margin-bottom: 12px;">
-                        Belirli bir hedef IP'ye (Destination IP) yönelik TLS paketinin topoloji eşleşmesini ve şifreleme kontrolünü canlı test edin.
+                        Live-test topology matching and encryption inspection for a TLS packet targeting a specific Destination IP.
                     </p>
                     <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
-                        <input type="text" id="testSniffIp" placeholder="Test Hedef IP (Destination IP - Örn: 10.100.4.15 [OT] veya 198.51.100.22 [Tanımsız])" value="10.100.4.15" style="flex: 1; min-width: 260px; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 6px; color: #fff; font-size: 13px; font-family: monospace;">
+                        <input type="text" id="testSniffIp" placeholder="Test Destination IP (e.g., 10.100.4.15 [OT] or 198.51.100.22 [Undefined])" value="10.100.4.15" style="flex: 1; min-width: 260px; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 6px; color: #fff; font-size: 13px; font-family: monospace;">
                         <select id="testSniffProto" style="padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 6px; color: #fff; font-size: 12.5px;">
-                            <option value="TLSv1.3|TLS_AES_256_GCM_SHA384|PQC Hibrit (X25519MLKEM768)">TLS 1.3 + PQC ML-KEM-768 (Hibrit)</option>
-                            <option value="TLSv1.2|TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256|Klasik ECDHE">TLS 1.2 + Klasik RSA/ECDHE (Kuantum Kırılgan)</option>
+                            <option value="TLSv1.3|TLS_AES_256_GCM_SHA384|PQC Hybrid (X25519MLKEM768)">TLS 1.3 + PQC ML-KEM-768 (Hybrid)</option>
+                            <option value="TLSv1.2|TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256|Classic ECDHE">TLS 1.2 + Classic RSA/ECDHE (Quantum Vulnerable)</option>
                         </select>
                         <button type="button" class="btn-preset" style="padding: 9px 16px; font-size: 12.5px; background: rgba(191, 90, 242, 0.18); border-color: #bf5af2; color: #fff;" onclick="testSnifferPacket()">
-                            <span>&#128225;</span> Test Paketini Dinle / Yakala
+                            <span>&#128225;</span> Sniff / Capture Test Packet
                         </button>
                     </div>
                     <div id="sniffTestResult" style="display: none; margin-top: 12px; padding: 12px; border-radius: 8px; font-size: 12.5px; line-height: 1.5;"></div>
                 </div>
 
-                <!-- Topoloji Segmentleri Tablosu -->
+                <!-- Topology Segments Table -->
                 <div class="table-container">
                     <table>
                         <thead>
                             <tr>
-                                <th>Segment Adı</th>
-                                <th>CIDR Bloğu</th>
-                                <th>Tahmini Host</th>
-                                <th>Kritiklik / Bölge</th>
-                                <th>Açıklama</th>
-                                <th>İşlemler</th>
+                                <th>Segment Name</th>
+                                <th>CIDR Block</th>
+                                <th>Estimated Hosts</th>
+                                <th>Criticality / Zone</th>
+                                <th>Description</th>
+                                <th>Actions</th>
                             </tr>
                         </thead>
                         <tbody id="topologyTableBody">
                             <tr>
                                 <td colspan="6" style="text-align: center; padding: 24px; color: var(--text-muted);">
-                                    Ağ segmentleri yükleniyor...
+                                    Loading network segments...
                                 </td>
                             </tr>
                         </tbody>
@@ -9004,32 +9093,32 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             </div>
         </div>
 
-        <!-- GÖRÜNÜM 5: LLM ENTEGRASYONU -->
+        <!-- VIEW 5: LLM INTEGRATION -->
         <div id="view-llm-settings" class="view-panel">
             <div class="scan-box">
                 <div class="scan-header">
-                    <h2><span>&#129302;</span> Yapay Zeka (LLM) Raporlama & Brifing Entegrasyonu</h2>
-                    <span id="llmStatusBadge" class="status-pill pill-transitional">Yükleniyor...</span>
+                    <h2><span>&#129302;</span> AI (LLM) Reporting & Briefing Integration</h2>
+                    <span id="llmStatusBadge" class="status-pill pill-transitional">Loading...</span>
                 </div>
                 <p style="font-size: 13px; color: var(--text-secondary); margin-bottom: 22px; line-height: 1.5;">
-                    Panoptext.Q deterministik kuantum kriptografik analiz bulgularını (protokol, cipher suite, sertifika, anahtar boyutu, HNDL ve Shor risk değerlendirmesi), önceden onaylanmış kurumsal terminoloji ve ton sözlüğüne sadık kalarak üst düzey kurumsal brifing ve denetim raporu diline dönüştürür.
+                    Transforms Panoptext.Q's deterministic quantum cryptographic analysis findings (protocol, cipher suite, certificate, key size, HNDL, and Shor risk assessment) into executive-grade briefing and audit report language while strictly adhering to approved enterprise terminology and tone.
                     <strong style="color: var(--accent-cyan); display: block; margin-top: 4px;">
-                        &#9888; Korkuluk Prensibi: Tarama motorunun verdiği ciddiyet derecesi (Severity), güven skoru ve zafiyet kararları ASLA LLM'e devredilmez, kesinlikle değiştirilemez.
+                        &#9888; Guardrail Principle: Severity levels, confidence scores, and vulnerability verdicts determined by the scan engine are NEVER delegated to or altered by the LLM.
                     </strong>
                 </p>
 
                 <div style="display: grid; grid-template-columns: 1.2fr 1fr; gap: 24px; align-items: start;">
-                    <!-- Sol Kolon: Yapılandırma Formu -->
+                    <!-- Left Column: Configuration Form -->
                     <div style="background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; padding: 22px;">
                         <h3 style="font-size: 15px; color: #fff; margin-top: 0; margin-bottom: 16px; display: flex; align-items: center; gap: 8px;">
-                            <span>&#9881;</span> Sağlayıcı & API Parametreleri
+                            <span>&#9881;</span> Provider & API Parameters
                         </h3>
 
-                        <!-- Açık / Kapalı Toggle -->
+                        <!-- On / Off Toggle -->
                         <div style="display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 16px;">
                             <div>
-                                <strong style="color: #fff; font-size: 13.5px; display: block;">LLM Entegrasyonunu Etkinleştir</strong>
-                                <span style="font-size: 11.5px; color: var(--text-secondary);">Kapalı olduğunda yerel kural motoru şablonlarıyla kesintisiz çalışır.</span>
+                                <strong style="color: #fff; font-size: 13.5px; display: block;">Enable LLM Integration</strong>
+                                <span style="font-size: 11.5px; color: var(--text-secondary);">When disabled, operates seamlessly using local rule-engine templates.</span>
                             </div>
                             <label class="switch">
                                 <input type="checkbox" id="llmEnabled" onchange="onLLMToggleChange()">
@@ -9037,107 +9126,107 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             </label>
                         </div>
 
-                        <!-- Sağlayıcı Seçimi -->
+                        <!-- Provider Selection -->
                         <div class="form-group" style="margin-bottom: 14px;">
-                            <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Yapay Zeka Sağlayıcısı (Provider)</label>
+                            <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">AI Provider</label>
                             <select id="llmProvider" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px;">
-                                <option value="gemini">Google Gemini (Doğrudan REST Entegrasyonu - Aktif)</option>
-                                <option value="openai" disabled>OpenAI GPT-4o (Genişletilebilir Altyapı - Yakında)</option>
-                                <option value="anthropic" disabled>Anthropic Claude 3.5 (Genişletilebilir Altyapı - Yakında)</option>
-                                <option value="ollama" disabled>Yerel LLM (Ollama / vLLM On-Premise - Yakında)</option>
+                                <option value="gemini">Google Gemini (Direct REST Integration - Active)</option>
+                                <option value="openai" disabled>OpenAI GPT-4o (Extensible Architecture - Coming Soon)</option>
+                                <option value="anthropic" disabled>Anthropic Claude 3.5 (Extensible Architecture - Coming Soon)</option>
+                                <option value="ollama" disabled>Local LLM (Ollama / vLLM On-Premise - Coming Soon)</option>
                             </select>
                         </div>
 
-                        <!-- Model Seçimi -->
+                        <!-- Model Selection -->
                         <div class="form-group" style="margin-bottom: 14px;">
-                            <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Model Tanımlayıcısı (Model ID)</label>
-                            <input type="text" id="llmModel" value="gemini-2.5-flash" placeholder="Örn: gemini-2.5-flash" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;">
+                            <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Model ID</label>
+                            <input type="text" id="llmModel" value="gemini-2.5-flash" placeholder="e.g., gemini-2.5-flash" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;">
                             <span style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: block;">
-                                Hızlı ve deterministik çıktılar için <code>gemini-2.5-flash</code> veya derin analiz için <code>gemini-1.5-pro</code> önerilir.
+                                Recommended: <code>gemini-2.5-flash</code> for fast deterministic outputs or <code>gemini-1.5-pro</code> for deep analysis.
                             </span>
                         </div>
 
-                        <!-- API Anahtarı -->
+                        <!-- API Key -->
                         <div class="form-group" style="margin-bottom: 14px;">
-                            <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Gemini API Anahtarı (API Key)</label>
+                            <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Gemini API Key</label>
                             <div style="display: flex; gap: 8px; position: relative;">
-                                <input type="password" id="llmApiKey" placeholder="AIzaSy... (Mevcut anahtarı korumak için boş bırakın)" style="width: 100%; padding: 10px 40px 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;">
+                                <input type="password" id="llmApiKey" placeholder="AIzaSy... (Leave blank to keep existing key)" style="width: 100%; padding: 10px 40px 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;">
                                 <button type="button" onclick="toggleLLMKeyVisibility()" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); background: none; border: none; color: var(--text-secondary); cursor: pointer; font-size: 15px;">&#128065;</button>
                             </div>
                             <span style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: block;">
-                                Google AI Studio anahtarınız sunucu tarafında güvenli şekilde saklanır.
+                                Your Google AI Studio key is stored securely on the server side.
                             </span>
                         </div>
 
-                        <!-- Sıcaklık (Temperature) -->
+                        <!-- Temperature -->
                         <div class="form-group" style="margin-bottom: 16px;">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                                <label style="font-size: 12px; color: var(--text-secondary); font-weight: 600;">Sıcaklık (Temperature - Deterministik Tutarlılık)</label>
+                                <label style="font-size: 12px; color: var(--text-secondary); font-weight: 600;">Temperature (Deterministic Consistency)</label>
                                 <span id="tempValDisplay" style="font-size: 12px; color: var(--accent-cyan); font-family: monospace; font-weight: bold;">0.20</span>
                             </div>
                             <input type="range" id="llmTemperature" min="0.0" max="0.5" step="0.05" value="0.2" oninput="document.getElementById('tempValDisplay').innerText = parseFloat(this.value).toFixed(2)" style="width: 100%; accent-color: var(--accent-cyan);">
                             <span style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: block;">
-                                Düşük sıcaklık (0.1 - 0.2), modelin terminolojiye sıkı sıkıya uymasını ve farklı çalıştırmalarda halüsinasyonsuz, tutarlı dil üretmesini sağlar.
+                                Low temperature (0.1 - 0.2) ensures strict adherence to terminology and produces consistent, hallucination-free wording across runs.
                             </span>
                         </div>
 
-                        <!-- Bant Genişliği & Hız Sınırlaması (Rate Limiting) -->
+                        <!-- Bandwidth & Rate Limiting -->
                         <div style="background: rgba(0, 229, 255, 0.03); border: 1px solid rgba(0, 229, 255, 0.18); border-radius: 8px; padding: 14px; margin-bottom: 20px;">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
                                 <span style="font-size: 12.5px; font-weight: 700; color: #fff; display: flex; align-items: center; gap: 6px;">
-                                    <span>&#9889;</span> AI Bant Genişliği & Kota Koruma (Rate Limiting)
+                                    <span>&#9889;</span> AI Bandwidth & Quota Protection (Rate Limiting)
                                 </span>
                                 <span id="llmRatePill" style="font-size: 11px; padding: 2px 8px; border-radius: 12px; background: rgba(76,217,100,0.15); color: #4cd964; border: 1px solid rgba(76,217,100,0.3); font-weight: 600;">
-                                    Frenleme Aktif
+                                    Throttling Active
                                 </span>
                             </div>
 
                             <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 12px;">
                                 <div>
-                                    <label style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 4px; font-weight: 600;">Azami İstek / Dk (RPM)</label>
+                                    <label style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 4px; font-weight: 600;">Max Requests / Min (RPM)</label>
                                     <input type="number" id="llmMaxRpm" min="1" max="120" value="10" style="width: 100%; padding: 8px 10px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 6px; color: #fff; font-size: 12.5px; font-family: monospace;">
                                 </div>
                                 <div>
-                                    <label style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 4px; font-weight: 600;">Maks. Eşzamanlı</label>
+                                    <label style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 4px; font-weight: 600;">Max Concurrency</label>
                                     <input type="number" id="llmMaxConcurrency" min="1" max="5" value="2" style="width: 100%; padding: 8px 10px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 6px; color: #fff; font-size: 12.5px; font-family: monospace;">
                                 </div>
                                 <div>
-                                    <label style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 4px; font-weight: 600;">İstek Aralığı (sn)</label>
+                                    <label style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 4px; font-weight: 600;">Request Interval (sec)</label>
                                     <input type="number" id="llmMinInterval" min="0.0" max="10.0" step="0.5" value="1.5" style="width: 100%; padding: 8px 10px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 6px; color: #fff; font-size: 12.5px; font-family: monospace;">
                                 </div>
                             </div>
 
-                            <!-- Canlı Tüketim Göstergeleri -->
+                            <!-- Live Usage Indicators -->
                             <div style="background: var(--bg-primary); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--text-muted); flex-wrap: wrap; gap: 8px;">
-                                <div>Dakikalık Tüketim: <strong id="llmStatRpm" style="color: var(--accent-cyan);">0 / 10 RPM (%0.0)</strong></div>
-                                <div>Aktif Paralel: <strong id="llmStatConc" style="color: #fff;">0 / 2</strong></div>
-                                <div>Korumayla Frenlenen: <strong id="llmStatThrottled" style="color: #ff9500;">0</strong></div>
-                                <div>Toplam İstek: <strong id="llmStatTotal" style="color: #fff;">0</strong></div>
+                                <div>Per-Minute Usage: <strong id="llmStatRpm" style="color: var(--accent-cyan);">0 / 10 RPM (0.0%)</strong></div>
+                                <div>Active Concurrent: <strong id="llmStatConc" style="color: #fff;">0 / 2</strong></div>
+                                <div>Throttled by Guard: <strong id="llmStatThrottled" style="color: #ff9500;">0</strong></div>
+                                <div>Total Requests: <strong id="llmStatTotal" style="color: #fff;">0</strong></div>
                             </div>
                         </div>
 
-                        <!-- Butonlar -->
+                        <!-- Buttons -->
                         <div style="display: flex; gap: 10px; flex-wrap: wrap;">
                             <button type="button" id="btnTestLLM" class="btn-scan" style="background: rgba(0, 229, 255, 0.12); border-color: var(--accent-cyan); color: #fff; flex: 1;" onclick="testLLMConnection()">
-                                <span id="btnTestLLMIcon">&#9889;</span> Bağlantıyı Test Et
+                                <span id="btnTestLLMIcon">&#9889;</span> Test Connection
                             </button>
                             <button type="button" class="btn-scan" style="flex: 1;" onclick="saveLLMConfig()">
-                                <span>&#128190;</span> Ayarları Kaydet
+                                <span>&#128190;</span> Save Settings
                             </button>
                         </div>
 
-                        <!-- Test Sonucu Bildirim Kutusu -->
+                        <!-- Test Result Notification Box -->
                         <div id="llmTestResultBox" style="display: none; margin-top: 16px; padding: 12px 14px; border-radius: 8px; font-size: 12.5px; line-height: 1.45;"></div>
                     </div>
 
-                    <!-- Sağ Kolon: Korkuluklar & Onaylı Terminoloji -->
+                    <!-- Right Column: Guardrails & Approved Terminology -->
                     <div style="display: flex; flex-direction: column; gap: 14px;">
                         <div class="llm-guardrail-card">
                             <div class="llm-guardrail-icon">&#128274;</div>
                             <div>
-                                <div class="llm-guardrail-title">Deterministik Karar Dokunulmazlığı</div>
+                                <div class="llm-guardrail-title">Deterministic Decision Immutability</div>
                                 <div class="llm-guardrail-desc">
-                                    Ciddiyet skoru (Severity), güven katsayısı (Confidence) ve Shor kırılabilirlik tespiti daima deterministik motorun yetkisindedir. LLM asla zafiyet uyduramaz ya da skoru değiştiremez.
+                                    Severity score, confidence coefficient, and Shor vulnerability detection are always governed by the deterministic engine. The LLM can never fabricate vulnerabilities or alter scores.
                                 </div>
                             </div>
                         </div>
@@ -9145,9 +9234,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <div class="llm-guardrail-card">
                             <div class="llm-guardrail-icon">&#128214;</div>
                             <div>
-                                <div class="llm-guardrail-title">Onaylı Terminoloji Sözlüğü</div>
+                                <div class="llm-guardrail-title">Approved Terminology Glossary</div>
                                 <div class="llm-guardrail-desc">
-                                    NIST FIPS 203 (ML-KEM-768), NIST FIPS 204 (ML-DSA), RFC 8446 TLS 1.3, HNDL (Harvest Now Decrypt Later), CRQC, Shor ve Grover algoritmaları standartlaştırılmış terminoloji ile ifade edilir.
+                                    NIST FIPS 203 (ML-KEM-768), NIST FIPS 204 (ML-DSA), RFC 8446 TLS 1.3, HNDL (Harvest Now Decrypt Later), CRQC, Shor, and Grover algorithms are expressed using standardized terminology.
                                 </div>
                             </div>
                         </div>
@@ -9155,9 +9244,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <div class="llm-guardrail-card">
                             <div class="llm-guardrail-icon">&#128203;</div>
                             <div>
-                                <div class="llm-guardrail-title">Ölçülü & Kurumsal İfade Standardı</div>
+                                <div class="llm-guardrail-title">Measured &amp; Enterprise Expression Standard</div>
                                 <div class="llm-guardrail-desc">
-                                    Spekülatif veya panik yaratan ifadeler sistem seviyesinde engellenmiştir. Çıktılar ISO 27001 ve NIST SP 800-52r2 denetim kriterlerine uygun, ölçülü ve kanıta dayalıdır.
+                                    Speculative or alarmist phrasing is blocked at the system level. Outputs are measured, evidence-based, and aligned with ISO 27001 and NIST SP 800-52r2 audit criteria.
                                 </div>
                             </div>
                         </div>
@@ -9165,9 +9254,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <div class="llm-guardrail-card">
                             <div class="llm-guardrail-icon">&#9937;</div>
                             <div>
-                                <div class="llm-guardrail-title">Değiştirilemez Denetim Mührü (SHA-256)</div>
+                                <div class="llm-guardrail-title">Immutable Audit Seal (SHA-256)</div>
                                 <div class="llm-guardrail-desc">
-                                    Üretilen her brifing, deterministik ham tarama verisinin SHA-256 özetiyle mühürlenir. Çıktı, geriye dönük olarak denetim loglarıyla doğrulanabilir ve izlenebilirdir.
+                                    Every generated briefing is sealed with the SHA-256 digest of the deterministic raw scan data. Outputs are retroactively verifiable and traceable against audit logs.
                                 </div>
                             </div>
                         </div>
@@ -9175,9 +9264,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <div class="llm-guardrail-card">
                             <div class="llm-guardrail-icon">&#128260;</div>
                             <div>
-                                <div class="llm-guardrail-title">Sıfır Kesinti & Güvenli Geri Dönüş (Fallback)</div>
+                                <div class="llm-guardrail-title">Zero Downtime &amp; Safe Fallback</div>
                                 <div class="llm-guardrail-desc">
-                                    LLM devre dışı olduğunda, kota aşıldığında veya ağ kesintisinde sistem çökmez; platform tam fonksiyonel deterministik kural motoru brifingleri üretmeye devam eder.
+                                    If the LLM is disabled, quota is exceeded, or a network outage occurs, the system does not crash; the platform continues generating fully functional deterministic rule-engine briefings.
                                 </div>
                             </div>
                         </div>
@@ -9185,53 +9274,53 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <div class="llm-guardrail-card" style="border-color: rgba(0, 229, 255, 0.3);">
                             <div class="llm-guardrail-icon" style="color: var(--accent-cyan);">&#9889;</div>
                             <div>
-                                <div class="llm-guardrail-title">Anlık %100 Tüketim & Burst Koruması</div>
+                                <div class="llm-guardrail-title">100% Consumption &amp; Burst Protection</div>
                                 <div class="llm-guardrail-desc">
-                                    Aynı anda gelen tüm belirsiz bulgular anlık API'ye yüklenmez. Eşzamanlılık semaforu ve RPM sliding-window frenlemesiyle API kotaları güvende tutulur.
+                                    Ambiguous findings arriving simultaneously are not flooded into the API all at once. API quotas stay protected via a concurrency semaphore and RPM sliding-window throttling.
                                 </div>
                             </div>
                         </div>
                     </div>
                 </div>
 
-                <!-- Prompt Yönetimi: Analist Kuyruğu & Belirsiz Bulgu Şablonu -->
+                <!-- Prompt Management: Analyst Queue & Ambiguous Finding Template -->
                 <div style="margin-top: 24px; background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; padding: 22px;">
                     <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 14px; flex-wrap: wrap; gap: 12px;">
                         <div>
                             <h3 style="font-size: 15px; color: #fff; margin: 0 0 6px 0; display: flex; align-items: center; gap: 8px;">
-                                <span>&#128221;</span> Analist Kuyruğu & Belirsiz Bulgu Prompt Şablonu
+                                <span>&#128221;</span> Analyst Queue &amp; Ambiguous Finding Prompt Template
                             </h3>
                             <p style="font-size: 12.5px; color: var(--text-secondary); margin: 0; line-height: 1.45;">
-                                Ağ taramalarında veya paket dinlemede <strong>"BELİRSİZ: Analist İncelemesi Gerektirir"</strong> kuyruğuna düşen bulgular için AI analistine iletilen sistem istemini buradan düzenleyebilirsiniz.
+                                Customize the system prompt sent to the AI analyst for findings routed to the <strong>"AMBIGUOUS: Requires Analyst Review"</strong> queue during network scans or packet capture.
                             </p>
                         </div>
                         <div style="display: flex; gap: 8px;">
                             <button type="button" class="btn-scan" style="background: rgba(255, 255, 255, 0.06); border-color: var(--border); color: #fff; font-size: 12px; padding: 7px 14px;" onclick="resetAnalystPromptToDefault()">
-                                <span>&#8634;</span> Varsayılana Sıfırla
+                                <span>&#8634;</span> Reset to Default
                             </button>
                             <button type="button" class="btn-scan" style="font-size: 12px; padding: 7px 18px;" onclick="saveLLMConfig()">
-                                <span>&#128190;</span> Prompt'u Kaydet
+                                <span>&#128190;</span> Save Prompt
                             </button>
                         </div>
                     </div>
 
-                    <!-- Dinamik Değişken Parametreleri (Tıklanabilir Rozetler) -->
+                    <!-- Dynamic Variable Parameters (Clickable Badges) -->
                     <div style="background: rgba(0, 229, 255, 0.03); border: 1px solid rgba(0, 229, 255, 0.15); border-radius: 8px; padding: 12px 14px; margin-bottom: 14px;">
                         <div style="font-size: 11.5px; font-weight: 600; color: var(--accent-cyan); margin-bottom: 8px; display: flex; align-items: center; gap: 6px;">
-                            <span>&#128279;</span> Kullanılabilir Dinamik Parametreler (İmlecin bulunduğu yere eklemek için tıklayın):
+                            <span>&#128279;</span> Available Dynamic Parameters (Click to insert at cursor position):
                         </div>
                         <div style="display: flex; flex-wrap: wrap; gap: 6px;">
-                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{target}')" title="Hedef (Host:Port)"><code>{target}</code> &nbsp;Hedef</button>
-                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{resolved_ip}')" title="Çözümlenen Hedef IP"><code>{resolved_ip}</code> &nbsp;Çözümlenen IP</button>
-                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{network_segment}')" title="Tanımlı Ağ Segmenti"><code>{network_segment}</code> &nbsp;Ağ Segmenti</button>
-                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{port}')" title="Hedef Port"><code>{port}</code> &nbsp;Port</button>
-                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{tls_version}')" title="TLS / Taşıma Sürümü"><code>{tls_version}</code> &nbsp;Taşıma/TLS</button>
-                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{predicted_service}')" title="Tahmin Edilen Standart Servis"><code>{predicted_service}</code> &nbsp;Tahmin Edilen Servis</button>
-                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{actual_service}')" title="Dönen Gerçek Yanıt Servisi"><code>{actual_service}</code> &nbsp;Gerçek Servis</button>
-                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{dpi_signature}')" title="DPI İmza & Uyuşmazlık Detayı"><code>{dpi_signature}</code> &nbsp;DPI İmzası</button>
-                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{cipher_name}')" title="Şifreleme Algoritması (Cipher Suite)"><code>{cipher_name}</code> &nbsp;Cipher Suite</button>
-                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{kex_status}')" title="Anahtar Değişimi & Kuantum Durumu"><code>{kex_status}</code> &nbsp;Anahtar Değişimi</button>
-                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{hndl_verdict}')" title="Deterministik Risk & Kural Özeti"><code>{hndl_verdict}</code> &nbsp;Gözlem & Risk Özeti</button>
+                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{target}')" title="Target (Host:Port)"><code>{target}</code> &nbsp;Target</button>
+                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{resolved_ip}')" title="Resolved Target IP"><code>{resolved_ip}</code> &nbsp;Resolved IP</button>
+                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{network_segment}')" title="Defined Network Segment"><code>{network_segment}</code> &nbsp;Network Segment</button>
+                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{port}')" title="Target Port"><code>{port}</code> &nbsp;Port</button>
+                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{tls_version}')" title="TLS / Transport Version"><code>{tls_version}</code> &nbsp;Transport/TLS</button>
+                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{predicted_service}')" title="Predicted Standard Service"><code>{predicted_service}</code> &nbsp;Predicted Service</button>
+                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{actual_service}')" title="Actual Observed Response Service"><code>{actual_service}</code> &nbsp;Actual Service</button>
+                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{dpi_signature}')" title="DPI Signature &amp; Mismatch Detail"><code>{dpi_signature}</code> &nbsp;DPI Signature</button>
+                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{cipher_name}')" title="Encryption Algorithm (Cipher Suite)"><code>{cipher_name}</code> &nbsp;Cipher Suite</button>
+                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{kex_status}')" title="Key Exchange &amp; Quantum Status"><code>{kex_status}</code> &nbsp;Key Exchange</button>
+                            <button type="button" class="prompt-tag-btn" onclick="insertPromptTag('{hndl_verdict}')" title="Deterministic Risk &amp; Rule Summary"><code>{hndl_verdict}</code> &nbsp;Observation &amp; Risk Summary</button>
                         </div>
                     </div>
 
@@ -9242,45 +9331,45 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
                     <div style="display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; color: var(--text-muted); flex-wrap: wrap; gap: 8px;">
                         <div>
-                            <strong style="color: #ff9f0a;">&#9888; Önemli İpucu:</strong> Yanıtın analist kartı ve PDF raporunda hatasız ayrıştırılması için çıktı formatının <code>{"commentary": "...", "recommendation": "..."}</code> JSON yapısında kalmasına ve <em>Deterministik Skor Dokunulmazlığı</em> kuralının prompt içerisinde korunmasına dikkat ediniz.
+                            <strong style="color: #ff9f0a;">&#9888; Important Tip:</strong> To ensure clean parsing in the analyst card and PDF report, keep the output format in the <code>{"commentary": "...", "recommendation": "..."}</code> JSON structure and preserve the <em>Deterministic Score Immutability</em> rule within the prompt.
                         </div>
-                        <div id="promptCharCount" style="color: var(--accent-cyan); font-family: monospace; font-weight: 600;">0 karakter | 0 satır</div>
+                        <div id="promptCharCount" style="color: var(--accent-cyan); font-family: monospace; font-weight: 600;">0 chars | 0 lines</div>
                     </div>
                 </div>
             </div>
         </div>
 
         <!-- ============================================================ -->
-        <!-- GÖRÜNÜM: CT LOG & SİNYAL AYARLARI                             -->
+        <!-- VIEW: CT LOG & SIGNAL SETTINGS                               -->
         <!-- ============================================================ -->
         <div id="view-ct-settings" class="view-panel">
             <div class="scan-box" style="padding: 24px;">
                 <div class="scan-header" style="margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px;">
                     <div>
                         <h2 style="font-size: 18px; color: #fff; margin: 0 0 6px 0; display: flex; align-items: center; gap: 8px;">
-                            <span>&#128225;</span> Certificate Transparency (CT) & Sinyal Ayarları
+                            <span>&#128225;</span> Certificate Transparency (CT) &amp; Signal Settings
                         </h2>
                         <p style="font-size: 13px; color: var(--text-secondary); margin: 0;">
-                            HNDL sinyal korelasyonu için izlenecek kurumsal domain'ler, yetkili CA beyaz listesi ve CDN muafiyet kuralları.
+                            Enterprise domains to monitor for HNDL signal correlation, authorized CA whitelist, and CDN exemption rules.
                         </p>
                     </div>
                     <div style="display: flex; align-items: center; gap: 10px;">
-                        <span id="ctStatusBadge" class="status-pill pill-compliant">&#9679; CT Motoru Aktif</span>
+                        <span id="ctStatusBadge" class="status-pill pill-compliant">&#9679; CT Engine Active</span>
                     </div>
                 </div>
 
                 <div style="display: grid; grid-template-columns: 1fr 360px; gap: 24px; align-items: start;">
-                    <!-- Sol Kolon: Ayarlar Formu -->
+                    <!-- Left Column: Settings Form -->
                     <div style="background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; padding: 22px;">
                         <h3 style="font-size: 15px; color: #fff; margin-top: 0; margin-bottom: 16px; display: flex; align-items: center; gap: 8px;">
-                            <span>&#9881;</span> CT İzleme Parametreleri
+                            <span>&#9881;</span> CT Monitoring Parameters
                         </h3>
 
-                        <!-- Açık / Kapalı Toggle -->
+                        <!-- On / Off Toggle -->
                         <div style="display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 16px;">
                             <div>
-                                <strong style="color: #fff; font-size: 13.5px; display: block;">CT Log İzleme Motorunu Etkinleştir</strong>
-                                <span style="font-size: 11.5px; color: var(--text-secondary);">Certstream WebSocket akışı ve crt.sh arka plan izleyicisi sürekli çalışır.</span>
+                                <strong style="color: #fff; font-size: 13.5px; display: block;">Enable CT Log Monitoring Engine</strong>
+                                <span style="font-size: 11.5px; color: var(--text-secondary);">Certstream WebSocket stream and crt.sh background monitor run continuously.</span>
                             </div>
                             <label class="switch">
                                 <input type="checkbox" id="ctEnabled" onchange="onCtToggleChange()">
@@ -9288,27 +9377,27 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             </label>
                         </div>
 
-                        <!-- İzlenecek Domain'ler -->
+                        <!-- Monitored Domains -->
                         <div class="form-group" style="margin-bottom: 14px;">
                             <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">
-                                İzlenen Kurumsal Domain'ler (Her satıra bir adet, joker karakter <code>*.</code> desteklenir)
+                                Monitored Enterprise Domains (One per line, wildcard <code>*.</code> supported)
                             </label>
-                            <textarea id="ctMonitoredDomains" rows="5" placeholder="panoptext.local&#10;*.panoptext.local&#10;api.kurum.com" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace; line-height: 1.5; resize: vertical; box-sizing: border-box;"></textarea>
+                            <textarea id="ctMonitoredDomains" rows="5" placeholder="panoptext.local&#10;*.panoptext.local&#10;api.company.com" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace; line-height: 1.5; resize: vertical; box-sizing: border-box;"></textarea>
                         </div>
 
-                        <!-- Yetkili / Beklenen CA Whitelist -->
+                        <!-- Authorized / Expected CA Whitelist -->
                         <div class="form-group" style="margin-bottom: 14px;">
                             <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">
-                                Yetkili CA Profili / Whitelist (Her satıra bir adet, eşleşmeyenler HNDL Alarmı üretir)
+                                Authorized CA Profile / Whitelist (One per line; non-matching issuers trigger an HNDL Alert)
                             </label>
                             <textarea id="ctAuthorizedCas" rows="5" placeholder="DigiCert&#10;Let's Encrypt&#10;Google Trust Services&#10;Sectigo" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace; line-height: 1.5; resize: vertical; box-sizing: border-box;"></textarea>
                         </div>
 
-                        <!-- Akıllı CDN Muafiyeti Toggle -->
+                        <!-- Smart CDN Exemption Toggle -->
                         <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 14px; background: rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 14px;">
                             <div>
-                                <strong style="color: #fff; font-size: 13px; display: block;">CDN & Cloud Akıllı Filtre Muafiyeti</strong>
-                                <span style="font-size: 11px; color: var(--text-muted);">Cloudflare, AWS, Akamai, Google, Fastly edge sertifikaları için yanlış alarmları önler.</span>
+                                <strong style="color: #fff; font-size: 13px; display: block;">Smart CDN &amp; Cloud Filter Exemption</strong>
+                                <span style="font-size: 11px; color: var(--text-muted);">Prevents false positives for Cloudflare, AWS, Akamai, Google, and Fastly edge certificates.</span>
                             </div>
                             <label class="switch">
                                 <input type="checkbox" id="ctCdnExemption" checked>
@@ -9316,11 +9405,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             </label>
                         </div>
 
-                        <!-- crt.sh Yedek Polling Toggle -->
+                        <!-- crt.sh Fallback Polling Toggle -->
                         <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 14px; background: rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 14px;">
                             <div>
-                                <strong style="color: #fff; font-size: 13px; display: block;">crt.sh Asenkron Yedek Polling (Fallback)</strong>
-                                <span style="font-size: 11px; color: var(--text-muted);">Certstream akışı kesilirse arka planda exponential backoff ile crt.sh sorgular.</span>
+                                <strong style="color: #fff; font-size: 13px; display: block;">crt.sh Asynchronous Fallback Polling</strong>
+                                <span style="font-size: 11px; color: var(--text-muted);">Queries crt.sh in the background with exponential backoff if the Certstream stream disconnects.</span>
                             </div>
                             <label class="switch">
                                 <input type="checkbox" id="ctCrtshFallback" checked>
@@ -9328,11 +9417,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             </label>
                         </div>
 
-                        <!-- Syslog / SIEM İletim Toggle -->
+                        <!-- Syslog / SIEM Forwarding Toggle -->
                         <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 14px; background: rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 20px;">
                             <div>
-                                <strong style="color: #fff; font-size: 13px; display: block;">HNDL Alarmlarını Syslog / SIEM'e İlet</strong>
-                                <span style="font-size: 11px; color: var(--text-muted);">&apos;HNDL_ANOMALY&apos; ve &apos;CT_ALERT&apos; etiketleriyle SIEM sunucusuna otomatik RFC 3164/5424 logu iletir.</span>
+                                <strong style="color: #fff; font-size: 13px; display: block;">Forward HNDL Alerts to Syslog / SIEM</strong>
+                                <span style="font-size: 11px; color: var(--text-muted);">Automatically forwards RFC 3164/5424 logs to the SIEM server tagged with &apos;HNDL_ANOMALY&apos; and &apos;CT_ALERT&apos;.</span>
                             </div>
                             <label class="switch">
                                 <input type="checkbox" id="ctSyslogForwarding" checked>
@@ -9343,19 +9432,19 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <div style="display: flex; justify-content: space-between; align-items: center;">
                             <span id="ctSaveStatus" style="font-size: 12px; color: var(--accent-cyan); font-weight: 500;"></span>
                             <button type="button" class="btn-primary" style="padding: 10px 22px; font-size: 13px;" onclick="saveCtSettings()">
-                                &#128190; Yapılandırmayı Kaydet
+                                &#128190; Save Configuration
                             </button>
                         </div>
                     </div>
 
-                    <!-- Sağ Kolon: Bilgilendirme ve Güvenlik Kartları -->
+                    <!-- Right Column: Info & Security Cards -->
                     <div style="display: flex; flex-direction: column; gap: 14px;">
                         <div class="llm-guardrail-card">
                             <div class="llm-guardrail-icon">&#9889;</div>
                             <div>
-                                <div class="llm-guardrail-title">HNDL Sinyal Korelasyonu</div>
+                                <div class="llm-guardrail-title">HNDL Signal Correlation</div>
                                 <div class="llm-guardrail-desc">
-                                    İzlenen kurumsal domain'ler için yetkili CA whitelist dışından yeni bir sertifika yayınlandığında, sistem bunu potansiyel MitM / HNDL hazırlığı olarak etiketler ve doğrudan CBOM envanterindeki varlıkla ilişkilendirir.
+                                    When a new certificate is issued for monitored enterprise domains outside the authorized CA whitelist, the system flags it as potential MitM / HNDL preparation and correlates it directly with the asset in the CBOM inventory.
                                 </div>
                             </div>
                         </div>
@@ -9363,9 +9452,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <div class="llm-guardrail-card">
                             <div class="llm-guardrail-icon">&#128737;</div>
                             <div>
-                                <div class="llm-guardrail-title">Sessiz Arıza Önleme (Heartbeat)</div>
+                                <div class="llm-guardrail-title">Silent Failure Prevention (Heartbeat)</div>
                                 <div class="llm-guardrail-desc">
-                                    Certstream WebSocket bağlantısı düzenli ping/pong paketleriyle denetlenir. Ağ kopması veya servis kesintisi durumunda arayüz yeşil kalmaz, otomatik olarak 'Bağlantı Kesildi' uyarısı verir.
+                                    The Certstream WebSocket connection is checked with regular ping/pong packets. During network drops or service outages, the UI never stays falsely green and automatically displays a 'Disconnected' alert.
                                 </div>
                             </div>
                         </div>
@@ -9373,9 +9462,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <div class="llm-guardrail-card">
                             <div class="llm-guardrail-icon">&#128260;</div>
                             <div>
-                                <div class="llm-guardrail-title">Yedek crt.sh Koruma Katmanı</div>
+                                <div class="llm-guardrail-title">Fallback crt.sh Protection Layer</div>
                                 <div class="llm-guardrail-desc">
-                                    Yönetim direktifine tam uyumlu olarak, crt.sh sorguları asla senkron (istek anında) yapılmaz. Arka planda kibar hız kısıtlaması (rate-limiting) ve backoff korumasıyla yedek veri kaynağı olarak çalışır.
+                                    In full compliance with operational directives, crt.sh queries are never executed synchronously on request. It operates as a fallback data source in the background with polite rate-limiting and backoff protection.
                                 </div>
                             </div>
                         </div>
@@ -9385,36 +9474,36 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         </div>
 
         <!-- ============================================================ -->
-        <!-- GÖRÜNÜM: BGP & PREFIX YAPILANDIRMASI                          -->
+        <!-- VIEW: BGP & PREFIX CONFIGURATION                             -->
         <!-- ============================================================ -->
         <div id="view-bgp-settings" class="view-panel">
             <div class="scan-box" style="padding: 24px;">
                 <div class="scan-header" style="margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px;">
                     <div>
                         <h2 style="font-size: 18px; color: #fff; margin: 0 0 6px 0; display: flex; align-items: center; gap: 8px;">
-                            <span>&#127760;</span> BGP Rota İzleme & Prefix Yapılandırması
+                            <span>&#127760;</span> BGP Route Monitoring &amp; Prefix Configuration
                         </h2>
                         <p style="font-size: 13px; color: var(--text-secondary); margin: 0;">
-                            Kurumsal ASN ve IP blokları, RPKI ROA beklentileri, CDN Anycast muafiyetleri ve kademeli Dwell Time parametreleri.
+                            Enterprise ASNs and IP blocks, RPKI ROA expectations, CDN Anycast exemptions, and tiered Dwell Time parameters.
                         </p>
                     </div>
                     <div style="display: flex; align-items: center; gap: 10px;">
-                        <span id="bgpStatusBadge" class="status-pill pill-compliant">&#9679; BGP Motoru Aktif</span>
+                        <span id="bgpStatusBadge" class="status-pill pill-compliant">&#9679; BGP Engine Active</span>
                     </div>
                 </div>
 
                 <div style="display: grid; grid-template-columns: 1fr 360px; gap: 24px; align-items: start;">
-                    <!-- Sol Kolon: Ayarlar Formu -->
+                    <!-- Left Column: Settings Form -->
                     <div style="background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; padding: 22px;">
                         <h3 style="font-size: 15px; color: #fff; margin-top: 0; margin-bottom: 16px; display: flex; align-items: center; gap: 8px;">
-                            <span>&#9881;</span> BGP İzleme Parametreleri
+                            <span>&#9881;</span> BGP Monitoring Parameters
                         </h3>
 
-                        <!-- Açık / Kapalı Toggle -->
+                        <!-- On / Off Toggle -->
                         <div style="display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 16px;">
                             <div>
-                                <strong style="color: #fff; font-size: 13.5px; display: block;">BGP Rota & Anomali İzlemeyi Etkinleştir</strong>
-                                <span style="font-size: 11.5px; color: var(--text-secondary);">RIPE RIS Live WebSocket akışı ve RPKI doğrulama motoru çalışır.</span>
+                                <strong style="color: #fff; font-size: 13.5px; display: block;">Enable BGP Route &amp; Anomaly Monitoring</strong>
+                                <span style="font-size: 11.5px; color: var(--text-secondary);">Runs the RIPE RIS Live WebSocket stream and RPKI validation engine.</span>
                             </div>
                             <label class="switch">
                                 <input type="checkbox" id="bgpEnabled" onchange="onBgpToggleChange()">
@@ -9422,19 +9511,19 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             </label>
                         </div>
 
-                        <!-- İzlenen Prefix'ler JSON / Textarea -->
+                        <!-- Monitored Prefixes JSON / Textarea -->
                         <div class="form-group" style="margin-bottom: 14px;">
                             <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">
-                                İzlenen Kurumsal Prefix Listesi (JSON Formatı: Prefix, Beklenen ASN, MaxLength, ROA Durumu)
+                                Monitored Enterprise Prefix List (JSON Format: Prefix, Expected ASN, MaxLength, ROA Status)
                             </label>
                             <textarea id="bgpMonitoredPrefixesJson" rows="8" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 12.5px; font-family: monospace; line-height: 1.45; resize: vertical; box-sizing: border-box;"></textarea>
                         </div>
 
-                        <!-- CDN Anycast Muafiyeti Toggle -->
+                        <!-- CDN Anycast Exemption Toggle -->
                         <div style="display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 16px;">
                             <div>
-                                <strong style="color: #fff; font-size: 13px; display: block;">Akıllı CDN / Anycast AS Muafiyeti</strong>
-                                <span style="font-size: 11.5px; color: var(--text-secondary);">Cloudflare, Akamai, AWS vb. bilinen Anycast ASN'leri yanlış alarmları önlemek için muaf tutulur.</span>
+                                <strong style="color: #fff; font-size: 13px; display: block;">Smart CDN / Anycast AS Exemption</strong>
+                                <span style="font-size: 11.5px; color: var(--text-secondary);">Known Anycast ASNs such as Cloudflare, Akamai, and AWS are exempted to prevent false positives.</span>
                             </div>
                             <label class="switch">
                                 <input type="checkbox" id="bgpCdnExemptionEnabled">
@@ -9442,27 +9531,27 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             </label>
                         </div>
 
-                        <!-- Kademeli Dwell Time Parametreleri -->
+                        <!-- Tiered Dwell Time Parameters -->
                         <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-bottom: 16px;">
                             <div class="form-group">
-                                <label style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 4px; font-weight: 600;">Kritik Hijack Eşiği (Sn)</label>
+                                <label style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 4px; font-weight: 600;">Critical Hijack Threshold (Sec)</label>
                                 <input type="number" id="bgpDwellCriticalSec" value="30" min="5" max="120" style="width: 100%; padding: 8px 10px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 6px; color: #fff; font-size: 13px;">
                             </div>
                             <div class="form-group">
-                                <label style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 4px; font-weight: 600;">Standart Dwell Time (Sn)</label>
+                                <label style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 4px; font-weight: 600;">Standard Dwell Time (Sec)</label>
                                 <input type="number" id="bgpDwellStandardSec" value="300" min="60" max="1800" style="width: 100%; padding: 8px 10px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 6px; color: #fff; font-size: 13px;">
                             </div>
                             <div class="form-group">
-                                <label style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 4px; font-weight: 600;">Peer Konsensüs Sayısı</label>
+                                <label style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 4px; font-weight: 600;">Peer Consensus Count</label>
                                 <input type="number" id="bgpPeerThreshold" value="3" min="1" max="20" style="width: 100%; padding: 8px 10px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 6px; color: #fff; font-size: 13px;">
                             </div>
                         </div>
 
-                        <!-- Syslog İletim Toggle -->
+                        <!-- Syslog Forwarding Toggle -->
                         <div style="display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 20px;">
                             <div>
-                                <strong style="color: #fff; font-size: 13px; display: block;">BGP Alarmlarını Syslog / SIEM'e İlet</strong>
-                                <span style="font-size: 11.5px; color: var(--text-secondary);">Anomali tespit edildiğinde RFC 3164 standartlarında Syslog mesajı gönderilir.</span>
+                                <strong style="color: #fff; font-size: 13px; display: block;">Forward BGP Alerts to Syslog / SIEM</strong>
+                                <span style="font-size: 11.5px; color: var(--text-secondary);">Sends an RFC 3164-compliant Syslog message when an anomaly is detected.</span>
                             </div>
                             <label class="switch">
                                 <input type="checkbox" id="bgpSyslogForwarding">
@@ -9471,36 +9560,36 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         </div>
 
                         <button type="button" class="btn-scan" style="width: 100%;" onclick="saveBgpSettingsForm()">
-                            <span>&#128190;</span> BGP Yapılandırmasını Kaydet
+                            <span>&#128190;</span> Save BGP Configuration
                         </button>
                     </div>
 
-                    <!-- Sağ Kolon: BGP Rehber & Korkuluklar -->
+                    <!-- Right Column: BGP Guide & Guardrails -->
                     <div style="display: flex; flex-direction: column; gap: 14px;">
                         <div class="llm-guardrail-card">
                             <div class="llm-guardrail-icon">&#128737;</div>
                             <div>
-                                <div class="llm-guardrail-title">Subprefix & MaxLength Koruması</div>
+                                <div class="llm-guardrail-title">Subprefix &amp; MaxLength Protection</div>
                                 <div class="llm-guardrail-desc">
-                                    BGP Longest Prefix Match kuralı gereği kurum /22 iken /24 anons eden yetkisiz ASN'ler anında yakalanır ve trafiğin saldırgana akması engellenir.
+                                    Under the BGP Longest Prefix Match rule, unauthorized ASNs announcing a /24 within an enterprise /22 are caught immediately to prevent traffic interception.
                                 </div>
                             </div>
                         </div>
                         <div class="llm-guardrail-card">
                             <div class="llm-guardrail-icon">&#9201;</div>
                             <div>
-                                <div class="llm-guardrail-title">Kademeli Dwell Time Mimarisi</div>
+                                <div class="llm-guardrail-title">Tiered Dwell Time Architecture</div>
                                 <div class="llm-guardrail-desc">
-                                    RPKI INVALID + Subprefix gibi açık tehditler sıfır gecikmeyle (30 sn) alarm verirken; RPKI NOT_FOUND operasyonel flapler 5 dk gözlem penceresinde dinlenir.
+                                    Clear threats such as RPKI INVALID + Subprefix trigger immediate fast-track alerts (30 sec), while RPKI NOT_FOUND operational flaps are observed over a 5-minute dwell window.
                                 </div>
                             </div>
                         </div>
                         <div class="llm-guardrail-card">
                             <div class="llm-guardrail-icon">&#128065;</div>
                             <div>
-                                <div class="llm-guardrail-title">Gölge IT / CBOM Dışı Triyaj</div>
+                                <div class="llm-guardrail-title">Shadow IT / Non-CBOM Triage</div>
                                 <div class="llm-guardrail-desc">
-                                    Kurum prefix'inde henüz CBOM envanterine eklenmemiş varlıklar sessizce yutulmaz; ayrı bir inceleme kuyruğuna alınır ve tek tıkla CBOM'a eklenebilir.
+                                    Assets within enterprise prefixes not yet added to the CBOM inventory are never silently dropped; they are placed into a dedicated review queue and can be added to CBOM in one click.
                                 </div>
                             </div>
                         </div>
@@ -9509,30 +9598,30 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             </div>
         </div>
 
-        <!-- GÖRÜNÜM: SYSLOG ENTEGRASYONU -->
+        <!-- VIEW: SYSLOG INTEGRATION -->
         <div id="view-syslog-settings" class="view-panel">
             <div class="scan-box" style="padding: 24px;">
                 <div class="scan-header" style="margin-bottom: 20px;">
                     <div>
                         <h2 style="font-size: 18px; color: #fff; margin: 0 0 6px 0; display: flex; align-items: center; gap: 8px;">
-                            <span>&#128228;</span> Syslog & SIEM Entegrasyonu
+                            <span>&#128228;</span> Syslog &amp; SIEM Integration
                         </h2>
                         <p style="font-size: 13px; color: var(--text-secondary); margin: 0;">
-                            Giriş/çıkış denemeleri, kullanıcı görev aksiyonları ve yeni ağ bulguları RFC 3164/5424 standardında SIEM/Syslog sunucusuna otomatik iletilir.
+                            Login/logout attempts, user task actions, and new network findings are automatically forwarded to SIEM/Syslog servers in RFC 3164/5424 format.
                         </p>
                     </div>
                     <div style="display: flex; align-items: center; gap: 10px;">
-                        <span id="syslogStatusBadge" class="status-pill pill-transitional">&#9888; Syslog Devre Dışı</span>
+                        <span id="syslogStatusBadge" class="status-pill pill-transitional">&#9888; Syslog Disabled</span>
                     </div>
                 </div>
 
                 <div style="display: grid; grid-template-columns: 1fr 340px; gap: 24px; align-items: start;">
-                    <!-- Sol Kolon: Çoklu Entegrasyon Yönetimi -->
+                    <!-- Left Column: Multi-Integration Management -->
                     <div style="background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; padding: 22px;">
                         <div style="display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 20px;">
                             <div>
-                                <strong style="color: #fff; font-size: 13.5px; display: block;">Syslog İletimini Etkinleştir (Genel Anahtar)</strong>
-                                <span style="font-size: 11.5px; color: var(--text-secondary);">Aktif olduğunda tüm olaylar tanımlı SIEM/Syslog hedeflerine asenkron ve paralel iletilir.</span>
+                                <strong style="color: #fff; font-size: 13.5px; display: block;">Enable Syslog Forwarding (Master Switch)</strong>
+                                <span style="font-size: 11.5px; color: var(--text-secondary);">When enabled, all events are asynchronously forwarded in parallel to configured SIEM/Syslog destinations.</span>
                             </div>
                             <label class="switch">
                                 <input type="checkbox" id="syslogMasterEnabled" onchange="onSyslogMasterToggleChange()">
@@ -9540,46 +9629,46 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             </label>
                         </div>
 
-                        <!-- Sunucular Başlık ve Ekle Butonu -->
+                        <!-- Servers Header and Add Button -->
                         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
                             <div style="display: flex; align-items: center; gap: 10px;">
                                 <h3 style="font-size: 15px; color: #fff; margin: 0; display: flex; align-items: center; gap: 8px;">
-                                    <span>&#9881;</span> Tanımlı Hedef Sunucular
+                                    <span>&#9881;</span> Configured Target Servers
                                 </h3>
-                                <span id="syslogServerCountBadge" class="status-pill pill-transitional" style="font-size: 11px; padding: 2px 8px;">0 Hedef</span>
+                                <span id="syslogServerCountBadge" class="status-pill pill-transitional" style="font-size: 11px; padding: 2px 8px;">0 Targets</span>
                             </div>
                             <button type="button" class="btn-scan" style="padding: 7px 14px; font-size: 12.5px; display: flex; align-items: center; gap: 6px; background: rgba(0, 229, 255, 0.12); border-color: var(--accent-cyan); color: #fff;" onclick="openSyslogServerModal()">
-                                <span>&#10010;</span> Yeni Entegrasyon Ekle
+                                <span>&#10010;</span> Add New Integration
                             </button>
                         </div>
 
-                        <!-- Dinamik Sunucu Kartları Listesi -->
+                        <!-- Dynamic Server Cards List -->
                         <div id="syslogServersContainer" style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 20px;">
-                            <!-- JS ile render edilir -->
+                            <!-- Rendered by JS -->
                         </div>
 
-                        <!-- Alt Butonlar ve Genel Kaydet -->
+                        <!-- Bottom Buttons and Global Save -->
                         <div style="display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--border); padding-top: 16px;">
                             <div style="font-size: 12px; color: var(--text-secondary);">
-                                Değişiklikleri kalıcı hale getirmek için yapılandırmayı kaydedin.
+                                Save the configuration to persist your changes.
                             </div>
                             <button type="button" class="btn-scan" style="padding: 10px 24px; min-width: 180px;" onclick="saveSyslogConfigToServer(false)">
-                                <span>&#128190;</span> Yapılandırmayı Kaydet
+                                <span>&#128190;</span> Save Configuration
                             </button>
                         </div>
 
-                        <!-- Global Bildirim Kutusu -->
+                        <!-- Global Notification Box -->
                         <div id="syslogGlobalResultBox" style="display: none; margin-top: 16px; padding: 12px 14px; border-radius: 8px; font-size: 12.5px; line-height: 1.45;"></div>
                     </div>
 
-                    <!-- Sağ Kolon: Güvenlik & Log Kriterleri Bilgi Kartları -->
+                    <!-- Right Column: Security & Logging Criteria Info Cards -->
                     <div style="display: flex; flex-direction: column; gap: 14px;">
                         <div class="llm-guardrail-card">
                             <div class="llm-guardrail-icon">&#128228;</div>
                             <div>
-                                <div class="llm-guardrail-title">SIEM & SOC Uyumluluğu</div>
+                                <div class="llm-guardrail-title">SIEM &amp; SOC Compatibility</div>
                                 <div class="llm-guardrail-desc">
-                                    Splunk, IBM QRadar, Elastic SIEM, Graylog, Logstash ve Wazuh altyapıları ile doğrudan entegre çalışır. Mesajlar standart RFC 3164 Syslog formatında iletilir.
+                                    Integrates natively with Splunk, IBM QRadar, Elastic SIEM, Graylog, Logstash, and Wazuh infrastructures. Messages are transmitted in standard RFC 3164 Syslog format.
                                 </div>
                             </div>
                         </div>
@@ -9587,9 +9676,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <div class="llm-guardrail-card">
                             <div class="llm-guardrail-icon">&#128256;</div>
                             <div>
-                                <div class="llm-guardrail-title">Çoklu Hedef & İzolasyon</div>
+                                <div class="llm-guardrail-title">Multi-Target &amp; Isolation</div>
                                 <div class="llm-guardrail-desc">
-                                    Birden fazla SIEM veya Syslog sunucusuna aynı anda log aktarabilirsiniz. Her hedef bağımsız bir soket üzerinden test edilir ve bir sunucunun erişilemez olması diğerlerini etkilemez.
+                                    Forward logs to multiple SIEM or Syslog servers simultaneously. Each destination is tested over an independent socket, so one unreachable server never impacts others.
                                 </div>
                             </div>
                         </div>
@@ -9597,9 +9686,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <div class="llm-guardrail-card">
                             <div class="llm-guardrail-icon">&#128274;</div>
                             <div>
-                                <div class="llm-guardrail-title">AI Mesajlarından Arındırılmış Veri</div>
+                                <div class="llm-guardrail-title">Clean Data Free of AI Commentary</div>
                                 <div class="llm-guardrail-desc">
-                                    Yeni bulgularda AI yorumları asla loglanmaz. IP, Port, Durum (Finding Detected, Compliant, Analyst Queue), Skoru (yüzde işareti olmadan "score:" terimiyle) ve şifreleme parametreleri saf haliyle iletilir.
+                                    AI commentary is never logged for new findings. IP, Port, Status (Finding Detected, Compliant, Analyst Queue), Score (using the "score:" key without percent sign), and cryptographic parameters are forwarded cleanly.
                                 </div>
                             </div>
                         </div>
@@ -9607,9 +9696,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <div class="llm-guardrail-card">
                             <div class="llm-guardrail-icon">&#127760;</div>
                             <div>
-                                <div class="llm-guardrail-title">Uluslararası İngilizce Standart</div>
+                                <div class="llm-guardrail-title">International English Standard</div>
                                 <div class="llm-guardrail-desc">
-                                    Tüm oturum, yetkilendirme, görev oluşturma/durdurma, varlık bulguları ve HNDL sinyal alarmları küresel SOC analizi için standart İngilizce etiketlerle (AUTH_SUCCESS, JOB_CREATED, NEW_FINDING, HNDL_ANOMALY, CT_ALERT) üretilir.
+                                    All session, authorization, task creation/stop, asset finding, and HNDL signal alerts are emitted with standardized English tags (AUTH_SUCCESS, JOB_CREATED, NEW_FINDING, HNDL_ANOMALY, CT_ALERT) for global SOC analysis.
                                 </div>
                             </div>
                         </div>
@@ -9618,149 +9707,149 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             </div>
         </div>
 
-        <!-- GÖRÜNÜM: PDF RAPOR ŞABLONU -->
+        <!-- VIEW: PDF REPORT TEMPLATE -->
         <div id="view-pdf-template" class="view-panel">
             <div class="scan-box" style="padding: 24px;">
                 <div class="scan-header" style="margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px;">
                     <div>
                         <h2 style="font-size: 18px; color: #fff; margin: 0 0 6px 0; display: flex; align-items: center; gap: 8px;">
-                            <span>&#128196;</span> PDF Rapor Şablonu ve Görsel Kimlik Yönetimi
+                            <span>&#128196;</span> PDF Report Template &amp; Brand Identity Management
                         </h2>
                         <p style="font-size: 13px; color: var(--text-secondary); margin: 0;">
-                            Dışa aktarılan kurumsal PDF denetim raporlarının başlıklarını, logolarını, tema renklerini ve gösterilecek veri bölümlerini detaylıca yapılandırın.
+                            Customize the headers, logos, theme colors, and visible data sections of exported enterprise PDF audit reports.
                         </p>
                     </div>
                     <div style="display: flex; gap: 10px; flex-wrap: wrap;">
                         <button type="button" class="btn-scan" style="background: rgba(13, 94, 175, 0.15); border-color: #0D5EAF; color: #fff;" onclick="downloadPdfPreview()">
-                            <span>&#128196;</span> Örnek PDF Önizlemesi İndir
+                            <span>&#128196;</span> Download Sample PDF Preview
                         </button>
                         <button type="button" class="btn-scan" style="background: rgba(48, 209, 88, 0.15); border-color: #30d158; color: #fff;" onclick="savePdfTemplateConfig()">
-                            <span>&#10004;</span> Şablonu Kaydet
+                            <span>&#10004;</span> Save Template
                         </button>
                         <button type="button" class="btn-scan" style="background: rgba(255, 255, 255, 0.05); border-color: var(--border); color: var(--text-secondary);" onclick="resetPdfTemplateConfig()">
-                            <span>&#8634;</span> Varsayılana Sıfırla
+                            <span>&#8634;</span> Reset to Default
                         </button>
                     </div>
                 </div>
 
                 <div style="display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 24px; align-items: start;">
-                    <!-- Sol Kolon: Kurumsal Kimlik, Logo ve Renk Parametreleri -->
+                    <!-- Left Column: Corporate Identity, Logo, and Color Parameters -->
                     <div style="display: flex; flex-direction: column; gap: 20px;">
                         
-                        <!-- Kart 1: Kurumsal Logo ve Canlı Banner Simülatörü -->
+                        <!-- Card 1: Corporate Logo and Live Banner Simulator -->
                         <div style="background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; padding: 22px;">
                             <h3 style="font-size: 15px; color: #fff; margin-top: 0; margin-bottom: 14px; display: flex; align-items: center; gap: 8px;">
-                                <span>&#128444;</span> Kurumsal Logo ve Canlı Başlık Banner Simülasyonu
+                                <span>&#128444;</span> Corporate Logo &amp; Live Header Banner Simulation
                             </h3>
                             <p style="font-size: 12px; color: var(--text-secondary); margin-top: 0; margin-bottom: 14px;">
-                                Yüklediğiniz kurumsal logo PDF raporunun en üst başlık bandında sol tarafta konumlandırılır. PNG, JPG, SVG veya WebP formatları desteklenir.
+                                Your uploaded corporate logo is positioned on the left side of the PDF report's top header banner. PNG, JPG, SVG, and WebP formats are supported.
                             </p>
 
-                            <!-- Sürükle Bırak / Dosya Seçim Alanı -->
+                            <!-- Drag & Drop / File Selection Area -->
                             <div id="pdfLogoDropArea" style="border: 2px dashed var(--border); border-radius: 10px; padding: 18px; text-align: center; cursor: pointer; transition: all 0.2s; background: rgba(255,255,255,0.015);" onclick="document.getElementById('pdfLogoFileInput').click()" ondragover="event.preventDefault(); this.style.borderColor='var(--accent-cyan)'" ondragleave="this.style.borderColor='var(--border)'" ondrop="handlePdfLogoDrop(event)">
                                 <input type="file" id="pdfLogoFileInput" accept="image/png, image/jpeg, image/jpg, image/webp, image/svg+xml" style="display:none;" onchange="handlePdfLogoFileInput(event)">
                                 <div style="font-size: 28px; margin-bottom: 6px; color: var(--accent-cyan);">&#128229;</div>
-                                <div style="font-size: 13px; font-weight: 600; color: #fff; margin-bottom: 4px;">Kurumsal Logo Seçin veya Sürükleyin</div>
-                                <div style="font-size: 11px; color: var(--text-secondary);">PNG (Şeffaf Destekli), JPG, SVG veya WebP (Maks. 5 MB)</div>
+                                <div style="font-size: 13px; font-weight: 600; color: #fff; margin-bottom: 4px;">Select or Drag Corporate Logo</div>
+                                <div style="font-size: 11px; color: var(--text-secondary);">PNG (Transparency Supported), JPG, SVG, or WebP (Max 5 MB)</div>
                             </div>
 
-                            <!-- Canlı PDF Banner Simülasyonu -->
+                            <!-- Live PDF Banner Simulation -->
                             <div style="margin-top: 16px;">
-                                <div style="font-size: 11.5px; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.5px;">Canlı PDF Başlık Önizlemesi (Gerçek Zamanlı)</div>
+                                <div style="font-size: 11.5px; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.5px;">Live PDF Header Preview (Real-Time)</div>
                                 <div id="pdfBannerSimBox" style="background: #0D5EAF; border-radius: 8px; padding: 12px 16px; min-height: 52px; display: flex; align-items: center; gap: 14px; box-shadow: 0 4px 12px rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.15);">
                                     <div id="pdfSimLogoWrapper" style="display: flex; align-items: center; justify-content: center; min-width: 40px; height: 36px;">
-                                        <img id="pdfSimLogoImg" src="" alt="Kurumsal Logo" style="max-height: 36px; max-width: 100px; object-fit: contain; display: none;" />
-                                        <div id="pdfSimLogoPlaceholder" style="font-size: 10.5px; color: rgba(255,255,255,0.6); border: 1px dashed rgba(255,255,255,0.35); padding: 4px 8px; border-radius: 4px; white-space: nowrap;">Logo Yok</div>
+                                        <img id="pdfSimLogoImg" src="" alt="Corporate Logo" style="max-height: 36px; max-width: 100px; object-fit: contain; display: none;" />
+                                        <div id="pdfSimLogoPlaceholder" style="font-size: 10.5px; color: rgba(255,255,255,0.6); border: 1px dashed rgba(255,255,255,0.35); padding: 4px 8px; border-radius: 4px; white-space: nowrap;">No Logo</div>
                                     </div>
                                     <div style="flex: 1; overflow: hidden;">
                                         <div id="pdfSimTitle" style="color: #fff; font-weight: bold; font-size: 12.5px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;">PANOPTEXT.Q | Post-Quantum Cryptographic Audit Report</div>
-                                        <div id="pdfSimSubtitle" style="color: rgba(255,255,255,0.85); font-size: 10.5px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;">Kurumsal Siber Savunma ve Denetim Merkezi - Enterprise Visibility</div>
+                                        <div id="pdfSimSubtitle" style="color: rgba(255,255,255,0.85); font-size: 10.5px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;">Enterprise Cyber Defense &amp; Audit Center - Enterprise Visibility</div>
                                     </div>
                                 </div>
                             </div>
 
-                            <!-- Logo Kontrolleri & Şeffaflık Seçeneği -->
+                            <!-- Logo Controls & Transparency Option -->
                             <div style="margin-top: 12px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
                                 <label style="display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--text-secondary); cursor: pointer; user-select: none;">
                                     <input type="checkbox" id="pdfLogoBgMatch" checked onchange="reprocessPdfLogo()">
-                                    <span>Şeffaf PNG/SVG logolar için arka planı Rapor Rengi ile eşitle (Önerilen)</span>
+                                    <span>Match transparent PNG/SVG logo background to Report Color (Recommended)</span>
                                 </label>
                                 <button type="button" id="btnRemoveLogo" class="btn-scan" style="font-size: 11px; padding: 4px 10px; background: rgba(255,69,58,0.15); border-color: #ff453a; color: #ff6b64; display: none;" onclick="removePdfLogo()">
-                                    <span>&#10005;</span> Logoyu Kaldır
+                                    <span>&#10005;</span> Remove Logo
                                 </button>
                             </div>
                         </div>
 
-                        <!-- Kart 2: Metin ve Başlık Yapılandırması -->
+                        <!-- Card 2: Text and Header Configuration -->
                         <div style="background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; padding: 22px;">
                             <h3 style="font-size: 15px; color: #fff; margin-top: 0; margin-bottom: 16px; display: flex; align-items: center; gap: 8px;">
-                                <span>&#9998;</span> Kurumsal Başlık ve Markalama Parametreleri
+                                <span>&#9998;</span> Corporate Header &amp; Branding Parameters
                             </h3>
 
                             <div class="form-group" style="margin-bottom: 14px;">
-                                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Kurum / Organizasyon Adı</label>
-                                <input type="text" id="pdfOrgName" placeholder="Örn: Kurumsal Siber Savunma ve Denetim Merkezi" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px;" oninput="updatePdfBannerPreview()">
+                                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Organization / Company Name</label>
+                                <input type="text" id="pdfOrgName" placeholder="e.g., Enterprise Cyber Defense & Audit Center" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px;" oninput="updatePdfBannerPreview()">
                             </div>
 
                             <div class="form-group" style="margin-bottom: 14px;">
-                                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Rapor Ana Başlığı</label>
-                                <input type="text" id="pdfReportTitle" placeholder="Örn: PANOPTEXT.Q | Post-Quantum Cryptographic Audit Report" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px;" oninput="updatePdfBannerPreview()">
+                                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Report Main Title</label>
+                                <input type="text" id="pdfReportTitle" placeholder="e.g., PANOPTEXT.Q | Post-Quantum Cryptographic Audit Report" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px;" oninput="updatePdfBannerPreview()">
                             </div>
 
                             <div class="form-group" style="margin-bottom: 14px;">
-                                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Rapor Alt Başlığı</label>
-                                <input type="text" id="pdfReportSubtitle" placeholder="Örn: Enterprise Post-Quantum Vulnerability & Network Asset Visibility Report" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px;" oninput="updatePdfBannerPreview()">
+                                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Report Subtitle</label>
+                                <input type="text" id="pdfReportSubtitle" placeholder="e.g., Enterprise Post-Quantum Vulnerability & Network Asset Visibility Report" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px;" oninput="updatePdfBannerPreview()">
                             </div>
 
                             <div class="form-group" style="margin-bottom: 16px;">
-                                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Güvenlik & Gizlilik Sınıflandırma Rozeti</label>
-                                <input type="text" id="pdfClassificationBadge" placeholder="Örn: TLP:AMBER+STRICT | GIZLI / KURUMA OZEL" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;">
+                                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Security &amp; Confidentiality Classification Badge</label>
+                                <input type="text" id="pdfClassificationBadge" placeholder="e.g., TLP:AMBER+STRICT | CONFIDENTIAL / INTERNAL" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;">
                                 <div style="display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap;">
-                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 3px 8px; background: rgba(255, 159, 10, 0.15); border-color: #ff9f0a; color: #ffb340;" onclick="setPdfClassification('TLP:AMBER+STRICT | GIZLI / KURUMA OZEL')">TLP:AMBER+STRICT (Gizli)</button>
-                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 3px 8px; background: rgba(255, 69, 58, 0.15); border-color: #ff453a; color: #ff6b64;" onclick="setPdfClassification('TLP:RED | COK GIZLI')">TLP:RED (Çok Gizli)</button>
-                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 3px 8px; background: rgba(48, 209, 88, 0.15); border-color: #30d158; color: #5ce67e;" onclick="setPdfClassification('TLP:GREEN | SINIRLI DAGITIM')">TLP:GREEN (Sınırlı)</button>
-                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 3px 8px; background: rgba(10, 132, 255, 0.15); border-color: #0a84ff; color: #64b5f6;" onclick="setPdfClassification('TLP:CLEAR | KAMUYA ACIK')">TLP:CLEAR (Açık)</button>
+                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 3px 8px; background: rgba(255, 159, 10, 0.15); border-color: #ff9f0a; color: #ffb340;" onclick="setPdfClassification('TLP:AMBER+STRICT | CONFIDENTIAL / INTERNAL')">TLP:AMBER+STRICT (Confidential)</button>
+                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 3px 8px; background: rgba(255, 69, 58, 0.15); border-color: #ff453a; color: #ff6b64;" onclick="setPdfClassification('TLP:RED | TOP SECRET')">TLP:RED (Top Secret)</button>
+                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 3px 8px; background: rgba(48, 209, 88, 0.15); border-color: #30d158; color: #5ce67e;" onclick="setPdfClassification('TLP:GREEN | LIMITED DISTRIBUTION')">TLP:GREEN (Limited)</button>
+                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 3px 8px; background: rgba(10, 132, 255, 0.15); border-color: #0a84ff; color: #64b5f6;" onclick="setPdfClassification('TLP:CLEAR | PUBLIC')">TLP:CLEAR (Public)</button>
                                 </div>
                             </div>
 
-                            <!-- Tema Rengi Seçimi -->
+                            <!-- Theme Color Selection -->
                             <div class="form-group" style="margin-bottom: 6px;">
-                                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Rapor Tema Rengi (Header Bandı & Vurgu Rengi)</label>
+                                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Report Theme Color (Header Banner &amp; Accent Color)</label>
                                 <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 8px;">
                                     <input type="color" id="pdfPrimaryColorPicker" value="#0D5EAF" style="width: 44px; height: 38px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; background: transparent; padding: 0;" oninput="onPdfColorPickerChange(this.value)">
                                     <input type="text" id="pdfPrimaryColorHex" value="#0D5EAF" maxlength="7" style="width: 110px; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;" oninput="onPdfColorHexChange(this.value)">
-                                    <span style="font-size: 11.5px; color: var(--text-secondary);">PDF üst banner ve devam sayfaları bu renkle çerçevelenir.</span>
+                                    <span style="font-size: 11.5px; color: var(--text-secondary);">The PDF top banner and continuation pages are framed with this color.</span>
                                 </div>
                                 <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 4px 8px; background: #0D5EAF; border-color: #0D5EAF; color: #fff;" onclick="setPdfPrimaryColor('#0D5EAF')">Kurumsal Mavi</button>
-                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 4px 8px; background: #0A7B6C; border-color: #0A7B6C; color: #fff;" onclick="setPdfPrimaryColor('#0A7B6C')">Siber Zümrüt</button>
-                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 4px 8px; background: #5B2C96; border-color: #5B2C96; color: #fff;" onclick="setPdfPrimaryColor('#5B2C96')">Kuantum Moru</button>
-                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 4px 8px; background: #B33939; border-color: #B33939; color: #fff;" onclick="setPdfPrimaryColor('#B33939')">Kritik Kırmızı</button>
-                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 4px 8px; background: #2C3A47; border-color: #2C3A47; color: #fff;" onclick="setPdfPrimaryColor('#2C3A47')">Grafit Lacivert</button>
-                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 4px 8px; background: #1B1464; border-color: #1B1464; color: #fff;" onclick="setPdfPrimaryColor('#1B1464')">Gece Mavisi</button>
+                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 4px 8px; background: #0D5EAF; border-color: #0D5EAF; color: #fff;" onclick="setPdfPrimaryColor('#0D5EAF')">Corporate Blue</button>
+                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 4px 8px; background: #0A7B6C; border-color: #0A7B6C; color: #fff;" onclick="setPdfPrimaryColor('#0A7B6C')">Cyber Emerald</button>
+                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 4px 8px; background: #5B2C96; border-color: #5B2C96; color: #fff;" onclick="setPdfPrimaryColor('#5B2C96')">Quantum Purple</button>
+                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 4px 8px; background: #B33939; border-color: #B33939; color: #fff;" onclick="setPdfPrimaryColor('#B33939')">Critical Red</button>
+                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 4px 8px; background: #2C3A47; border-color: #2C3A47; color: #fff;" onclick="setPdfPrimaryColor('#2C3A47')">Graphite Slate</button>
+                                    <button type="button" class="btn-scan" style="font-size: 10px; padding: 4px 8px; background: #1B1464; border-color: #1B1464; color: #fff;" onclick="setPdfPrimaryColor('#1B1464')">Midnight Navy</button>
                                 </div>
                             </div>
                         </div>
 
                     </div>
 
-                    <!-- Sağ Kolon: Rapor Bölüm Toggles ve Alt Bilgi / Yasal Metinler -->
+                    <!-- Right Column: Report Section Toggles and Footer / Legal Text -->
                     <div style="display: flex; flex-direction: column; gap: 20px;">
 
-                        <!-- Kart 3: Rapor Bölümleri ve Görünürlük Tercihleri -->
+                        <!-- Card 3: Report Sections and Visibility Preferences -->
                         <div style="background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; padding: 22px;">
                             <h3 style="font-size: 15px; color: #fff; margin-top: 0; margin-bottom: 14px; display: flex; align-items: center; gap: 8px;">
-                                <span>&#9776;</span> Rapor Bölümleri ve Kapsam Tercihleri
+                                <span>&#9776;</span> Report Sections &amp; Scope Preferences
                             </h3>
                             <p style="font-size: 12px; color: var(--text-secondary); margin-top: 0; margin-bottom: 16px;">
-                                PDF çıktısına dahil etmek istediğiniz analitik ve telemetri bileşenlerini seçin.
+                                Select the analytical and telemetry components to include in the PDF export.
                             </p>
 
-                            <!-- Toggle 1: KPI Özeti -->
+                            <!-- Toggle 1: KPI Summary -->
                             <div style="display: flex; justify-content: space-between; align-items: center; padding: 11px 14px; background: rgba(255,255,255,0.025); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px;">
                                 <div style="padding-right: 12px;">
-                                    <strong style="color: #fff; font-size: 13px; display: block;">1. KPI Özet İstatistikleri Kartları</strong>
-                                    <span style="font-size: 11px; color: var(--text-secondary);">4 Metrik Kutusu: Uyumlu, HNDL Risk, Analist Kuyruğu ve Geçiş Dönemi.</span>
+                                    <strong style="color: #fff; font-size: 13px; display: block;">1. KPI Summary Statistics Cards</strong>
+                                    <span style="font-size: 11px; color: var(--text-secondary);">4 Metric Boxes: Compliant, HNDL Risk, Analyst Queue, and Transitional.</span>
                                 </div>
                                 <label class="switch">
                                     <input type="checkbox" id="pdfShowKpiSummary" checked>
@@ -9768,11 +9857,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                                 </label>
                             </div>
 
-                            <!-- Toggle 2: Açıklanabilir Skorlama -->
+                            <!-- Toggle 2: Explainable Scoring -->
                             <div style="display: flex; justify-content: space-between; align-items: center; padding: 11px 14px; background: rgba(255,255,255,0.025); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px;">
                                 <div style="padding-right: 12px;">
-                                    <strong style="color: #fff; font-size: 13px; display: block;">2. Açıklanabilir Skorlama & En Zayıf Halka Analizi</strong>
-                                    <span style="font-size: 11px; color: var(--text-secondary);">Kuantum risk formülü, gerekçeler ve 'En Zayıf Halka' koruma uyarısı.</span>
+                                    <strong style="color: #fff; font-size: 13px; display: block;">2. Explainable Scoring &amp; Weakest-Link Analysis</strong>
+                                    <span style="font-size: 11px; color: var(--text-secondary);">Quantum risk formula, rationales, and 'Weakest-Link' safeguard alert.</span>
                                 </div>
                                 <label class="switch">
                                     <input type="checkbox" id="pdfShowScoreBreakdown" checked>
@@ -9780,11 +9869,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                                 </label>
                             </div>
 
-                            <!-- Toggle 3: Yük Dengeleyici Denetimi -->
+                            <!-- Toggle 3: Load Balancer Audit -->
                             <div style="display: flex; justify-content: space-between; align-items: center; padding: 11px 14px; background: rgba(255,255,255,0.025); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px;">
                                 <div style="padding-right: 12px;">
-                                    <strong style="color: #fff; font-size: 13px; display: block;">3. Yük Dengeleyici & Çoklu Düğüm Tutarlılık Denetimi</strong>
-                                    <span style="font-size: 11px; color: var(--text-secondary);">Farklı IP ve düğümlerdeki kriptografik politika ayrışmaları ve uyuşmazlıklar.</span>
+                                    <strong style="color: #fff; font-size: 13px; display: block;">3. Load Balancer &amp; Multi-Node Consistency Audit</strong>
+                                    <span style="font-size: 11px; color: var(--text-secondary);">Cryptographic policy divergences and mismatches across IPs and nodes.</span>
                                 </div>
                                 <label class="switch">
                                     <input type="checkbox" id="pdfShowLbAudit" checked>
@@ -9792,11 +9881,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                                 </label>
                             </div>
 
-                            <!-- Toggle 4: Probe Kanıt Tablosu -->
+                            <!-- Toggle 4: Probe Evidence Table -->
                             <div style="display: flex; justify-content: space-between; align-items: center; padding: 11px 14px; background: rgba(255,255,255,0.025); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px;">
                                 <div style="padding-right: 12px;">
-                                    <strong style="color: #fff; font-size: 13px; display: block;">4. Canlı Çoklu-Protokol Probe & JA3 Kanıt Tablosu</strong>
-                                    <span style="font-size: 11px; color: var(--text-secondary);">TLS 1.2/1.3 probe simülasyonları, JA3 imzaları ve ham ServerHello telemetrisi.</span>
+                                    <strong style="color: #fff; font-size: 13px; display: block;">4. Live Multi-Protocol Probe &amp; JA3 Evidence Table</strong>
+                                    <span style="font-size: 11px; color: var(--text-secondary);">TLS 1.2/1.3 probe simulations, JA3 fingerprints, and raw ServerHello telemetry.</span>
                                 </div>
                                 <label class="switch">
                                     <input type="checkbox" id="pdfShowEvidenceTable" checked>
@@ -9804,11 +9893,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                                 </label>
                             </div>
 
-                            <!-- Toggle 5: Kriptoanaliz & AI Notu -->
+                            <!-- Toggle 5: Cryptoanalysis & AI Note -->
                             <div style="display: flex; justify-content: space-between; align-items: center; padding: 11px 14px; background: rgba(255,255,255,0.025); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px;">
                                 <div style="padding-right: 12px;">
-                                    <strong style="color: #fff; font-size: 13px; display: block;">5. Kriptoanaliz, NIST Standardı & AI Analist Değerlendirmesi</strong>
-                                    <span style="font-size: 11px; color: var(--text-secondary);">HNDL kararı, NIST FIPS 203 göç yol haritası ve AI analist teknik inceleme notu.</span>
+                                    <strong style="color: #fff; font-size: 13px; display: block;">5. Cryptanalysis, NIST Standard &amp; AI Analyst Assessment</strong>
+                                    <span style="font-size: 11px; color: var(--text-secondary);">HNDL verdict, NIST FIPS 203 migration roadmap, and AI analyst technical review note.</span>
                                 </div>
                                 <label class="switch">
                                     <input type="checkbox" id="pdfShowAiAssessment" checked>
@@ -9817,20 +9906,20 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             </div>
                         </div>
 
-                        <!-- Kart 4: Alt Bilgi ve Yasal Metinler -->
+                        <!-- Card 4: Footer and Legal Text -->
                         <div style="background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; padding: 22px;">
                             <h3 style="font-size: 15px; color: #fff; margin-top: 0; margin-bottom: 16px; display: flex; align-items: center; gap: 8px;">
-                                <span>&#128220;</span> Sayfa Altı Notları ve Yasal Bildirim
+                                <span>&#128220;</span> Page Footer Notes &amp; Legal Notice
                             </h3>
 
                             <div class="form-group" style="margin-bottom: 14px;">
-                                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Sayfa Altı Gizlilik Notu (Her Sayfanın Altında Yer Alır)</label>
+                                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Page Footer Confidentiality Note (Appears at the Bottom of Every Page)</label>
                                 <input type="text" id="pdfFooterText" placeholder="PANOPTEXT.Q | Post-Quantum Cryptographic Audit Report - CONFIDENTIAL" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 12.5px;">
                             </div>
 
                             <div class="form-group" style="margin-bottom: 6px;">
-                                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Yasal Denetim & Sorumluluk Reddi Beyanı (Rapor Sonunda Kutulanır)</label>
-                                <textarea id="pdfLegalDisclaimer" rows="3" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 12.5px; resize: vertical;" placeholder="Rapor sonunda yer alacak yasal sorumluluk reddi beyanı..."></textarea>
+                                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Legal Audit &amp; Liability Disclaimer (Boxed at the End of the Report)</label>
+                                <textarea id="pdfLegalDisclaimer" rows="3" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 12.5px; resize: vertical;" placeholder="Legal disclaimer statement displayed at the end of the report..."></textarea>
                             </div>
                         </div>
 
@@ -9839,139 +9928,139 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             </div>
         </div>
 
-        <!-- GÖRÜNÜM 6: GENEL AYARLAR -->
+        <!-- VIEW 6: GENERAL SETTINGS -->
         <div id="view-settings" class="view-panel">
             <div class="scan-box" style="text-align: center; padding: 60px 20px;">
                 <div style="font-size: 48px; color: var(--text-muted); margin-bottom: 16px;">&#9881;</div>
-                <h2 style="font-size: 20px; color: #fff; margin-bottom: 8px;">Genel Parametreler</h2>
+                <h2 style="font-size: 20px; color: #fff; margin-bottom: 8px;">General Parameters</h2>
                 <p style="color: var(--text-secondary); max-width: 520px; margin: 0 auto; font-size: 13.5px;">
-                    Yeni yetenekler, bu geçici ekrana uyarlanacaktır.
+                    New capabilities will be adapted to this temporary screen.
                 </p>
             </div>
         </div>
 
-        <!-- GÖRÜNÜM: LİSANS YÖNETİMİ & AKTİVASYON -->
+        <!-- VIEW: LICENSE MANAGEMENT & ACTIVATION -->
         <div id="view-license-settings" class="view-panel">
             <div class="scan-box" style="padding: 24px;">
                 <div class="scan-header" style="margin-bottom: 20px;">
                     <div>
                         <h2 style="font-size: 18px; color: #fff; margin: 0 0 6px 0; display: flex; align-items: center; gap: 8px;">
-                            <span>&#128273;</span> Lisans & Abonelik Yönetimi
+                            <span>&#128273;</span> License &amp; Subscription Management
                         </h2>
                         <p style="font-size: 13px; color: var(--text-secondary); margin: 0;">
-                            Panoptext.Q platformunun Keygen.sh üzerinden donanıma kilitli (Node-Locked) lisans durumunu yönetin ve aktifleştirin.
+                            Manage and activate the hardware-locked (Node-Locked) license status of the Panoptext.Q platform via Keygen.sh.
                         </p>
                     </div>
                     <div style="display: flex; align-items: center; gap: 10px;">
-                        <span id="licenseStatusBadge" class="status-pill pill-critical">&#128274; Lisanssız (Sistem Kilitli)</span>
+                        <span id="licenseStatusBadge" class="status-pill pill-critical">&#128274; Unlicensed (System Locked)</span>
                     </div>
                 </div>
 
-                <!-- Lisanssız Durumda Uyarı Bannerı -->
+                <!-- Unlicensed Warning Banner -->
                 <div id="licenseLockoutBanner" style="display: none; background: rgba(255, 69, 58, 0.12); border: 1px solid rgba(255, 69, 58, 0.4); border-radius: 10px; padding: 16px 20px; margin-bottom: 24px;">
                     <div style="display: flex; align-items: flex-start; gap: 14px;">
                         <div style="font-size: 26px; line-height: 1;">&#9888;</div>
                         <div>
-                            <strong style="color: #ff6b64; font-size: 14.5px; display: block; margin-bottom: 4px;">Sistem Kilitli &mdash; Aktif Lisans Bulunamadı</strong>
+                            <strong style="color: #ff6b64; font-size: 14.5px; display: block; margin-bottom: 4px;">System Locked &mdash; No Active License Found</strong>
                             <span style="font-size: 12.5px; color: #ffb4ab; line-height: 1.5; display: block;">
-                                Panoptext.Q'nun ağ tarama motorları, RIPE RIS BGP stream'i, CT log dinleyicisi, zamanlanmış görevleri ve Syslog iletimi durdurulmuştur. Platformu kullanmaya başlamak için lütfen aşağıdan geçerli bir lisans anahtarı giriniz.
+                                Panoptext.Q network scanning engines, RIPE RIS BGP stream, CT log listener, scheduled tasks, and Syslog forwarding have been stopped. Please enter a valid license key below to start using the platform.
                             </span>
                         </div>
                     </div>
                 </div>
 
                 <div style="display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 24px; align-items: start;">
-                    <!-- Sol Kolon: Lisans Aktivasyon ve Detay Formu -->
+                    <!-- Left Column: License Activation and Details Form -->
                     <div style="display: flex; flex-direction: column; gap: 20px;">
                         
-                        <!-- Donanım Parmak İzi Kartı -->
+                        <!-- Hardware Fingerprint Card -->
                         <div style="background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; padding: 22px;">
                             <h3 style="font-size: 15px; color: #fff; margin-top: 0; margin-bottom: 8px; display: flex; align-items: center; gap: 8px;">
-                                <span>&#128187;</span> Sunucu Donanım Parmak İzi (Hardware Fingerprint)
+                                <span>&#128187;</span> Server Hardware Fingerprint
                             </h3>
                             <p style="font-size: 12px; color: var(--text-secondary); margin-top: 0; margin-bottom: 14px;">
-                                Bu sistemin anakart, CPU ve işletim sistemi kimliğinden türetilmiş benzersiz düğüm kodudur. Lisans anahtarı bu koda kilitlenir ve başka bir sunucuda çalıştırılamaz.
+                                This is the unique node identifier derived from this system's motherboard, CPU, and OS identity. The license key is locked to this identifier and cannot be run on another server.
                             </p>
                             <div style="display: flex; gap: 10px; align-items: center;">
-                                <input type="text" id="licenseMachineFingerprint" readonly style="flex: 1; padding: 10px 14px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: var(--accent-cyan); font-size: 13.5px; font-family: monospace; font-weight: 600;" value="Yükleniyor...">
+                                <input type="text" id="licenseMachineFingerprint" readonly style="flex: 1; padding: 10px 14px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: var(--accent-cyan); font-size: 13.5px; font-family: monospace; font-weight: 600;" value="Loading...">
                                 <button type="button" class="btn-scan" style="padding: 10px 16px; font-size: 12.5px; white-space: nowrap;" onclick="copyMachineFingerprint()">
-                                    <span>&#128203;</span> Kopyala
+                                    <span>&#128203;</span> Copy
                                 </button>
                             </div>
                         </div>
 
-                        <!-- Aktivasyon / Durum Kartı -->
+                        <!-- Activation / Status Card -->
                         <div style="background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; padding: 22px;">
-                            <!-- Lisanssız veya Değiştirilecekse Gösterilecek Form -->
+                            <!-- Form Shown When Unlicensed or Replacing -->
                             <div id="licenseActivationFormSection">
                                 <h3 style="font-size: 15px; color: #fff; margin-top: 0; margin-bottom: 8px; display: flex; align-items: center; gap: 8px;">
-                                    <span>&#128271;</span> Lisans Anahtarını Etkinleştir
+                                    <span>&#128271;</span> Activate License Key
                                 </h3>
                                 <p style="font-size: 12px; color: var(--text-secondary); margin-top: 0; margin-bottom: 16px;">
-                                    Keygen.sh tarafından üretilen kurumsal lisans anahtarınızı giriniz. Doğrulama canlı olarak Keygen bulut API'si üzerinden yapılır.
+                                    Enter your enterprise license key issued by Keygen.sh. Validation is performed live via the Keygen cloud API.
                                 </p>
                                 <div class="form-group" style="margin-bottom: 16px;">
-                                    <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Lisans Anahtarı (License Key)</label>
-                                    <input type="text" id="inputLicenseKey" placeholder="Örn: KJH9-JFKV-PPYK-FRCT-AVUJ-UF9K-CHXL-KRXW" style="width: 100%; padding: 12px 14px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 14px; font-family: monospace; letter-spacing: 1px;">
+                                    <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">License Key</label>
+                                    <input type="text" id="inputLicenseKey" placeholder="e.g., KJH9-JFKV-PPYK-FRCT-AVUJ-UF9K-CHXL-KRXW" style="width: 100%; padding: 12px 14px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 14px; font-family: monospace; letter-spacing: 1px;">
                                 </div>
                                 <div style="display: flex; justify-content: flex-end; gap: 10px;">
                                     <button type="button" id="btnActivateLicense" class="btn-scan" style="padding: 11px 24px; font-size: 13px; font-weight: 600;" onclick="handleActivateLicense()">
-                                        <span id="btnActivateLicenseIcon">&#128273;</span> Lisansı Doğrula ve Aktifleştir
+                                        <span id="btnActivateLicenseIcon">&#128273;</span> Validate &amp; Activate License
                                     </button>
                                 </div>
                             </div>
 
-                            <!-- Aktif Lisans Detayları (Aktifken Gösterilir) -->
+                            <!-- Active License Details (Shown When Active) -->
                             <div id="licenseActiveDetailsSection" style="display: none;">
                                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; border-bottom: 1px solid var(--border); padding-bottom: 12px;">
                                     <h3 style="font-size: 15px; color: #fff; margin: 0; display: flex; align-items: center; gap: 8px;">
-                                        <span style="color: #4cd964;">&#10004;</span> Aktif Lisans Detayları
+                                        <span style="color: #4cd964;">&#10004;</span> Active License Details
                                     </h3>
                                     <button type="button" class="btn-scan" style="padding: 6px 12px; font-size: 11.5px; background: rgba(255, 69, 58, 0.1); border-color: rgba(255, 69, 58, 0.3); color: #ff6b64;" onclick="handleDeactivateLicense()">
-                                        <span>&#128274;</span> Lisansı Bu Sunucudan Kaldır
+                                        <span>&#128274;</span> Remove License from This Server
                                     </button>
                                 </div>
 
                                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 16px;">
                                     <div style="background: rgba(255,255,255,0.02); padding: 12px; border-radius: 8px; border: 1px solid var(--border);">
-                                        <span style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 2px;">Lisans / Paket Adı</span>
+                                        <span style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 2px;">License / Package Name</span>
                                         <strong id="licDetailName" style="color: #fff; font-size: 13.5px;">-</strong>
                                     </div>
                                     <div style="background: rgba(255,255,255,0.02); padding: 12px; border-radius: 8px; border: 1px solid var(--border);">
-                                        <span style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 2px;">Kalan Kullanım Süresi</span>
-                                        <strong id="licDetailDays" style="color: var(--accent-cyan); font-size: 13.5px;">- gün</strong>
+                                        <span style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 2px;">Remaining Validity</span>
+                                        <strong id="licDetailDays" style="color: var(--accent-cyan); font-size: 13.5px;">- days</strong>
                                     </div>
                                     <div style="background: rgba(255,255,255,0.02); padding: 12px; border-radius: 8px; border: 1px solid var(--border);">
-                                        <span style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 2px;">Son Geçerlilik Tarihi</span>
+                                        <span style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 2px;">Expiration Date</span>
                                         <span id="licDetailExpiry" style="color: #fff; font-size: 12.5px; font-family: monospace;">-</span>
                                     </div>
                                     <div style="background: rgba(255,255,255,0.02); padding: 12px; border-radius: 8px; border: 1px solid var(--border);">
-                                        <span style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 2px;">Günlük Check-in Durumu</span>
-                                        <span id="licDetailCheckIn" style="color: #4cd964; font-size: 12px;">Güncel</span>
+                                        <span style="font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 2px;">Daily Check-in Status</span>
+                                        <span id="licDetailCheckIn" style="color: #4cd964; font-size: 12px;">Up to Date</span>
                                     </div>
                                 </div>
 
                                 <div style="background: rgba(255,255,255,0.02); padding: 10px 14px; border-radius: 8px; border: 1px solid var(--border); font-size: 12px; color: var(--text-secondary); display: flex; justify-content: space-between; align-items: center;">
-                                    <span>Kayıtlı Anahtar: <code id="licDetailKeyMasked" style="color: #fff; margin-left: 6px;">****-****</code></span>
+                                    <span>Registered Key: <code id="licDetailKeyMasked" style="color: #fff; margin-left: 6px;">****-****</code></span>
                                     <button type="button" class="btn-scan" style="padding: 4px 10px; font-size: 11px;" onclick="checkLicenseNow()">
-                                        <span>&#8635;</span> Şimdi Doğrula
+                                        <span>&#8635;</span> Verify Now
                                     </button>
                                 </div>
                             </div>
 
-                            <!-- Aktivasyon / Hata Bildirim Kutusu -->
+                            <!-- Activation / Error Notification Box -->
                             <div id="licenseResultBox" style="display: none; margin-top: 16px; padding: 12px 14px; border-radius: 8px; font-size: 12.5px; line-height: 1.45;"></div>
                         </div>
                     </div>
 
-                    <!-- Sağ Kolon: Güvenlik & Lisans İlkeleri Bilgi Kartları -->
+                    <!-- Right Column: Security & Licensing Principles Info Cards -->
                     <div style="display: flex; flex-direction: column; gap: 14px;">
                         <div class="llm-guardrail-card">
                             <div class="llm-guardrail-icon">&#128274;</div>
                             <div>
-                                <div class="llm-guardrail-title">Donanıma Kilitli (Node-Locked)</div>
+                                <div class="llm-guardrail-title">Hardware-Locked (Node-Locked)</div>
                                 <div class="llm-guardrail-desc">
-                                    Lisans bu sunucunun benzersiz CPU, anakart ve sistem kimliğine bağlanır. Sanal makine klonlansa veya taşınsa dahi başka bir donanımda ikinci kez çalıştırılamaz.
+                                    The license is bound to this server's unique CPU, motherboard, and system identity. Even if a virtual machine is cloned or migrated, it cannot be run a second time on different hardware.
                                 </div>
                             </div>
                         </div>
@@ -9979,9 +10068,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <div class="llm-guardrail-card">
                             <div class="llm-guardrail-icon">&#9729;</div>
                             <div>
-                                <div class="llm-guardrail-title">Canlı Bulut Doğrulaması</div>
+                                <div class="llm-guardrail-title">Live Cloud Verification</div>
                                 <div class="llm-guardrail-desc">
-                                    Aktivasyon ve günlük kontroller doğrudan Keygen.sh güvenli REST API altyapısı üzerinden gerçekleştirilir. Süresi dolan veya iptal edilen lisanslar anında kilitlenir.
+                                    Activation and daily check-ins are performed directly over the secure Keygen.sh REST API infrastructure. Expired or revoked licenses are locked immediately.
                                 </div>
                             </div>
                         </div>
@@ -9989,9 +10078,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <div class="llm-guardrail-card">
                             <div class="llm-guardrail-icon">&#9201;</div>
                             <div>
-                                <div class="llm-guardrail-title">Tam Karantina & Koruma</div>
+                                <div class="llm-guardrail-title">Full Quarantine &amp; Protection</div>
                                 <div class="llm-guardrail-desc">
-                                    Geçerli bir lisans olmadan ağ taramaları, RIPE RIS telemetri alarmları, CT sertifika izleme ve Syslog soket iletimi kesinlikle başlatılamaz.
+                                    Without a valid license, network scans, RIPE RIS telemetry alerts, CT certificate monitoring, and Syslog socket forwarding cannot be started.
                                 </div>
                             </div>
                         </div>
@@ -10002,56 +10091,56 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
     </div>
 
-    <!-- Ağ Topolojisi Ekleme / Düzenleme Modalı -->
+    <!-- Add / Edit Network Topology Modal -->
     <div id="topologyModal" class="modal" onclick="closeTopologyModal(event)">
         <div class="modal-body" style="max-width: 520px;" onclick="event.stopPropagation()">
             <button class="close-btn" onclick="closeTopologyModalDirect()">&times;</button>
             <h3 id="topoModalTitle" style="font-size: 17px; color: #fff; margin-bottom: 16px; display: flex; align-items: center; gap: 8px;">
-                <span>&#127760;</span> Yeni Ağ Segmenti Tanımla
+                <span>&#127760;</span> Define New Network Segment
             </h3>
             <form onsubmit="handleSaveTopology(event)">
                 <input type="hidden" id="topoId">
                 <div class="form-group" style="margin-bottom: 12px;">
-                    <label>Segment Adı (Örn: OT Ağı, İstanbul Ofis Ağı)</label>
-                    <input type="text" id="topoName" class="scan-input" placeholder="Örn: OT Ağı" required>
+                    <label>Segment Name (e.g., OT Network, Headquarters Office LAN)</label>
+                    <input type="text" id="topoName" class="scan-input" placeholder="e.g., OT Network" required>
                 </div>
                 <div class="form-group" style="margin-bottom: 12px;">
-                    <label>CIDR Bloğu (IP/Maske)</label>
-                    <input type="text" id="topoCidr" class="scan-input" placeholder="Örn: 192.0.2.0/24 veya 198.51.100.0/24" required>
+                    <label>CIDR Block (IP/Mask)</label>
+                    <input type="text" id="topoCidr" class="scan-input" placeholder="e.g., 192.0.2.0/24 or 198.51.100.0/24" required>
                 </div>
                 <div class="form-group" style="margin-bottom: 12px;">
-                    <label>Kritiklik / Ağ Bölgesi</label>
+                    <label>Criticality / Network Zone</label>
                     <select id="topoCriticality" class="task-select">
-                        <option value="Kurumsal İç Ağ (LAN)">Kurumsal İç Ağ (LAN)</option>
-                        <option value="Kritik Altyapı / OT">Kritik Altyapı / OT (SCADA/PLC)</option>
-                        <option value="Veri Merkezi (DC)">Veri Merkezi (DC Sunucuları)</option>
-                        <option value="Dışa Açık DMZ">Dışa Açık DMZ (Gateway/Proxy)</option>
-                        <option value="Yönetim & Güvenlik (OOB)">Yönetim & Güvenlik (OOB Management)</option>
+                        <option value="Corporate Internal Network (LAN)">Corporate Internal Network (LAN)</option>
+                        <option value="Critical Infrastructure / OT">Critical Infrastructure / OT (SCADA/PLC)</option>
+                        <option value="Data Center (DC)">Data Center (DC Servers)</option>
+                        <option value="External DMZ">External DMZ (Gateway/Proxy)</option>
+                        <option value="Management &amp; Security (OOB)">Management &amp; Security (OOB Management)</option>
                     </select>
                 </div>
                 <div class="form-group" style="margin-bottom: 12px;">
-                    <label>Renk / Vurgu Etiketi</label>
+                    <label>Color / Accent Tag</label>
                     <select id="topoColor" class="task-select">
-                        <option value="#00e5ff">Mavi / Cyan (Kurumsal İç Ağ)</option>
-                        <option value="#ff9f0a">Turuncu / Amber (Kritik Altyapı / OT)</option>
-                        <option value="#bf5af2">Mor / Magenta (DMZ / Ağ Geçidi)</option>
-                        <option value="#4cd964">Yeşil / Güvenli (Yönetim Ağı)</option>
-                        <option value="#ff453a">Kırmızı / Yüksek Risk</option>
+                        <option value="#00e5ff">Blue / Cyan (Corporate Internal Network)</option>
+                        <option value="#ff9f0a">Orange / Amber (Critical Infrastructure / OT)</option>
+                        <option value="#bf5af2">Purple / Magenta (DMZ / Gateway)</option>
+                        <option value="#4cd964">Green / Secure (Management Network)</option>
+                        <option value="#ff453a">Red / High Risk</option>
                     </select>
                 </div>
                 <div class="form-group" style="margin-bottom: 18px;">
-                    <label>Açıklama / Notlar</label>
-                    <input type="text" id="topoDescription" class="scan-input" placeholder="Segmentin işlevi ve kapsamı hakkında not">
+                    <label>Description / Notes</label>
+                    <input type="text" id="topoDescription" class="scan-input" placeholder="Note about the segment's role and scope">
                 </div>
                 <div style="display: flex; justify-content: flex-end; gap: 10px;">
-                    <button type="button" class="btn-clear" onclick="closeTopologyModalDirect()">İptal</button>
-                    <button type="submit" class="btn-scan"><span>&#128190;</span> Kaydet</button>
+                    <button type="button" class="btn-clear" onclick="closeTopologyModalDirect()">Cancel</button>
+                    <button type="submit" class="btn-scan"><span>&#128190;</span> Save</button>
                 </div>
             </form>
         </div>
     </div>
 
-    <!-- ÖZEL BİLGİ / BİLDİRİM MODALI (Tarayıcı alert() Yerine) -->
+    <!-- CUSTOM INFO / NOTICE MODAL (Replaces browser alert()) -->
     <div id="noticeModal" class="modal" onclick="closeNoticeModal(event)">
         <div class="modal-body" style="max-width: 440px; text-align: center; border: 1px solid rgba(13, 94, 175, 0.4); box-shadow: 0 0 35px rgba(13, 94, 175, 0.35);" onclick="event.stopPropagation()">
             <div id="noticeIcon" style="display: flex; justify-content: center; align-items: center; margin-bottom: 14px;">
@@ -10060,122 +10149,122 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     <circle cx="50" cy="50" r="16" fill="#0D5EAF"/>
                 </svg>
             </div>
-            <h3 id="noticeTitle" style="font-size: 19px; color: #fff; margin-bottom: 10px; font-weight: 700;">Bilgi</h3>
+            <h3 id="noticeTitle" style="font-size: 19px; color: #fff; margin-bottom: 10px; font-weight: 700;">Information</h3>
             <p id="noticeMsg" style="font-size: 14px; color: var(--text-secondary); line-height: 1.6; margin-bottom: 24px; word-break: break-word;"></p>
             <div style="display: flex; justify-content: center; gap: 12px;">
                 <button type="button" id="noticeBtnCancel" class="btn-clear" style="display: none; padding: 10px 20px;" onclick="closeNoticeModalDirect()">
-                    Vazgeç
+                    Cancel
                 </button>
                 <button type="button" id="noticeBtnOk" class="btn-scan" style="padding: 10px 28px; justify-content: center;" onclick="handleNoticeOk()">
-                    Tamam
+                    OK
                 </button>
             </div>
         </div>
     </div>
 
-    <!-- GÖREV DURUMU & CANLI İLERLEME MODALI (INFO) -->
+    <!-- TASK STATUS & LIVE PROGRESS MODAL (INFO) -->
     <div id="taskInfoModal" class="modal" onclick="closeTaskInfoModal(event)">
         <div class="modal-body" style="max-width: 580px;" onclick="event.stopPropagation()">
             <button class="close-btn" onclick="closeTaskInfoModalDirect()">&times;</button>
-            <h3 id="tiName" style="font-size: 18px; color: #fff; margin-bottom: 4px;">Görev İlerleme Durumu</h3>
+            <h3 id="tiName" style="font-size: 18px; color: #fff; margin-bottom: 4px;">Task Progress Status</h3>
             <p id="tiSub" style="font-size: 12px; color: var(--accent-cyan); margin-bottom: 16px;"></p>
 
             <div id="tiStatusBox"></div>
 
             <div class="task-progress-box">
                 <div style="display: flex; justify-content: space-between; font-size: 12.5px;">
-                    <span id="tiProgressLabel" style="color: #fff; font-weight: 600;">Tarama İlerlemesi</span>
-                    <span id="tiProgressPct" style="font-family: monospace; font-weight: 700; color: var(--accent-cyan);">%0</span>
+                    <span id="tiProgressLabel" style="color: #fff; font-weight: 600;">Scan Progress</span>
+                    <span id="tiProgressPct" style="font-family: monospace; font-weight: 700; color: var(--accent-cyan);">0%</span>
                 </div>
                 <div class="task-progress-track">
                     <div id="tiProgressBar" class="task-progress-fill" style="width: 0%;"></div>
                 </div>
                 <div style="display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); margin-top: 4px;">
-                    <span id="tiTargetsCount">0 / 0 hedef tarandı</span>
-                    <span id="tiOpenFound">0 açık servis bulundu</span>
+                    <span id="tiTargetsCount">0 / 0 targets scanned</span>
+                    <span id="tiOpenFound">0 open services found</span>
                 </div>
             </div>
 
-            <div class="detail-row"><span class="lbl">Şu Anda Taranan Hedef</span><span class="val" id="tiCurrentTarget" style="color:var(--accent-cyan); font-weight:bold;">-</span></div>
-            <div class="detail-row"><span class="lbl">Kaldığı / Duraklatılan Yer</span><span class="val" id="tiPausedStage">-</span></div>
-            <div class="detail-row"><span class="lbl">Hedef IP / CIDR Bloğu</span><span class="val" id="tiCidr"></span></div>
-            <div class="detail-row"><span class="lbl">Hedef Portlar</span><span class="val" id="tiPorts"></span></div>
-            <div class="detail-row"><span class="lbl">Zamanlama & Başlangıç Saati</span><span class="val" id="tiSchedule"></span></div>
-            <div class="detail-row"><span class="lbl">Son Çalışma Zamanı</span><span class="val" id="tiLastRun"></span></div>
-            <div class="detail-row"><span class="lbl">Sonraki Planlı Çalışma</span><span class="val" id="tiNextRun"></span></div>
+            <div class="detail-row"><span class="lbl">Currently Scanning Target</span><span class="val" id="tiCurrentTarget" style="color:var(--accent-cyan); font-weight:bold;">-</span></div>
+            <div class="detail-row"><span class="lbl">Last / Paused Stage</span><span class="val" id="tiPausedStage">-</span></div>
+            <div class="detail-row"><span class="lbl">Target IP / CIDR Block</span><span class="val" id="tiCidr"></span></div>
+            <div class="detail-row"><span class="lbl">Target Ports</span><span class="val" id="tiPorts"></span></div>
+            <div class="detail-row"><span class="lbl">Schedule &amp; Start Time</span><span class="val" id="tiSchedule"></span></div>
+            <div class="detail-row"><span class="lbl">Last Run Time</span><span class="val" id="tiLastRun"></span></div>
+            <div class="detail-row"><span class="lbl">Next Scheduled Run</span><span class="val" id="tiNextRun"></span></div>
 
             <div id="tiCompletedSection" style="margin-top: 16px;">
                 <h4 style="font-size: 12.5px; color: #fff; margin-bottom: 8px; display: flex; align-items: center; gap: 6px;">
-                    <span>&#128269;</span> Tespit Edilen Açık Servisler (<span id="tiCompletedCount">0</span>)
+                    <span>&#128269;</span> Discovered Open Services (<span id="tiCompletedCount">0</span>)
                 </h4>
                 <div id="tiCompletedList" style="max-height: 140px; overflow-y: auto; font-size: 12px; background: rgba(0,0,0,0.25); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px;">
-                    <span style="color: var(--text-muted);">Henüz bir servis tespit edilmedi.</span>
+                    <span style="color: var(--text-muted);">No services discovered yet.</span>
                 </div>
             </div>
 
             <div style="display: flex; justify-content: flex-end; margin-top: 20px;">
-                <button type="button" class="btn-clear" style="padding: 8px 18px; color: #fff; border-color: var(--border);" onclick="closeTaskInfoModalDirect()">Kapat</button>
+                <button type="button" class="btn-clear" style="padding: 8px 18px; color: #fff; border-color: var(--border);" onclick="closeTaskInfoModalDirect()">Close</button>
             </div>
         </div>
     </div>
 
-    <!-- GÖREV DÜZENLEME MODALI (EDIT) -->
+    <!-- EDIT TASK MODAL -->
     <div id="editTaskModal" class="modal" onclick="closeEditTaskModal(event)">
         <div class="modal-body" style="max-width: 540px;" onclick="event.stopPropagation()">
             <button class="close-btn" onclick="closeEditTaskModalDirect()">&times;</button>
             <h3 style="font-size: 18px; color: #fff; margin-bottom: 4px; display: flex; align-items: center; gap: 8px;">
-                <span>&#9998;</span> Görevi Düzenle
+                <span>&#9998;</span> Edit Task
             </h3>
             <p style="font-size: 12px; color: var(--text-secondary); margin-bottom: 20px;">
-                Tarama görevinin tüm parametrelerini ve başlangıç saatini güncelleyin.
+                Update all parameters and the start time for this scan task.
             </p>
 
             <form onsubmit="handleEditTaskSubmit(event)">
                 <input type="hidden" id="editTaskId">
                 <div class="form-group" style="margin-bottom: 14px;">
-                    <label>Görev Adı</label>
+                    <label>Task Name</label>
                     <input type="text" id="editTaskName" class="scan-input" required>
                 </div>
                 <div class="form-group" style="margin-bottom: 14px;">
-                    <label>IP Bloğu / CIDR / Hedefler</label>
+                    <label>IP Block / CIDR / Targets</label>
                     <input type="text" id="editTaskCidr" class="scan-input" required>
                 </div>
                 <div class="form-group" style="margin-bottom: 14px;">
-                    <label>Taranacak Portlar (Örn: 1:65000 veya 80, 443, 8443)</label>
+                    <label>Ports to Scan (e.g., 1:65000 or 80, 443, 8443)</label>
                     <input type="text" id="editTaskPorts" class="scan-input" required>
                 </div>
                 <div id="editTaskSchedGrid" style="display: grid; grid-template-columns: 1fr 140px; gap: 12px; margin-bottom: 24px;">
                     <div class="form-group" id="editTaskIntervalGroup">
-                        <label>Zamanlama / Periyot</label>
+                        <label>Schedule / Interval</label>
                         <select id="editTaskInterval" class="task-select">
-                            <option value="-1">Manuel (Yalnızca Tetiklendiğinde)</option>
-                            <option value="5">Her 5 Dakikada Bir</option>
-                            <option value="15">Her 15 Dakikada Bir</option>
-                            <option value="60">Her 1 Saatte Bir</option>
-                            <option value="1440">Günde 1 Kez (24 Saat)</option>
-                            <option value="0">Yalnızca 1 Kez (Hemen)</option>
+                            <option value="-1">Manual (On Demand Only)</option>
+                            <option value="5">Every 5 Minutes</option>
+                            <option value="15">Every 15 Minutes</option>
+                            <option value="60">Every 1 Hour</option>
+                            <option value="1440">Once Daily (24 Hours)</option>
+                            <option value="0">Run Once (Immediate)</option>
                         </select>
                     </div>
                     <div class="form-group" id="editTaskStartTimeGroup">
-                        <label>Başlangıç Saati</label>
-                        <input type="time" id="editTaskStartTime" class="scan-input" value="03:00" required title="Günün hangi saati baz alınmalı?">
+                        <label>Start Time</label>
+                        <input type="time" id="editTaskStartTime" class="scan-input" value="03:00" required title="Which time of day should the schedule anchor to?">
                     </div>
                 </div>
                 <div id="editTaskDaemonNotice" style="display: none; margin-bottom: 24px; padding: 10px 14px; background: rgba(191, 90, 242, 0.12); border: 1px solid rgba(191, 90, 242, 0.35); border-radius: 8px; color: #e49bff; font-size: 12.5px; font-weight: 500;">
                     <div style="display: flex; align-items: center; gap: 8px;">
                         <span style="font-size: 18px;">&#129416;</span>
-                        <strong>Sürekli Dinleme Modu (Açık / Kapalı)</strong>
+                        <strong>Continuous Capture Mode (On / Off)</strong>
                     </div>
                     <div style="margin-top: 4px; font-size: 11.5px; color: var(--text-secondary);">
-                        Pasif dinleme açıkken zamanlayıcı uygulanmaz; görev sürekli dinleme servisi olarak Açık (▶) veya Kapalı (■) kontrol edilir.
+                        While passive capture is enabled, scheduling does not apply; the task runs as a continuous capture service controlled via On (▶) or Off (■).
                     </div>
                 </div>
                 <div style="margin-bottom: 20px; padding: 10px 14px; background: rgba(255,255,255,0.025); border: 1px solid var(--border); border-radius: 8px; display: flex; align-items: center; justify-content: space-between;">
                     <div style="display: flex; align-items: center; gap: 8px;">
                         <span style="font-size: 20px;">&#129416;</span>
                         <div>
-                            <strong style="font-size: 13px; color: #fff;">Pasif Dinleme (Wireshark Sniffer Modu)</strong>
-                            <span style="display: block; font-size: 11px; color: var(--text-secondary);">Canlı paket dinleme (Açık / Kapalı sürekli çalışma)</span>
+                            <strong style="font-size: 13px; color: #fff;">Passive Capture (Wireshark Sniffer Mode)</strong>
+                            <span style="display: block; font-size: 11px; color: var(--text-secondary);">Live packet sniffing (On / Off continuous operation)</span>
                         </div>
                     </div>
                     <label class="switch">
@@ -10184,214 +10273,214 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     </label>
                 </div>
                 <div style="display: flex; justify-content: flex-end; gap: 10px;">
-                    <button type="button" class="btn-clear" style="padding: 10px 18px;" onclick="closeEditTaskModalDirect()">Vazgeç</button>
+                    <button type="button" class="btn-clear" style="padding: 10px 18px;" onclick="closeEditTaskModalDirect()">Cancel</button>
                     <button type="submit" class="btn-scan" style="padding: 10px 22px;">
-                        <span>&#10004;</span> Değişiklikleri Kaydet
+                        <span>&#10004;</span> Save Changes
                     </button>
                 </div>
             </form>
         </div>
     </div>
 
-    <!-- ŞİFRE DEĞİŞTİRME MODALI -->
+    <!-- CHANGE PASSWORD MODAL -->
     <div id="modalChangePassword" class="modal" onclick="closeChangePasswordModal(event)">
         <div class="modal-body" style="max-width: 460px;" onclick="event.stopPropagation()">
             <button class="close-btn" onclick="closeChangePasswordModalDirect()">&times;</button>
             <h3 style="font-size: 18px; color: #fff; margin-bottom: 4px; display: flex; align-items: center; gap: 8px;">
-                <span>&#128273;</span> Şifre Değiştir
+                <span>&#128273;</span> Change Password
             </h3>
             <p style="font-size: 12px; color: var(--text-secondary); margin-bottom: 18px;">
-                Hesap parolanızı kurumsal güvenlik standardında (Argon2id + KMS) güncelleyin.
+                Update your account password using enterprise security standards (Argon2id + KMS).
             </p>
 
             <div id="cpFeedback" style="display: none; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; font-size: 12.5px;"></div>
 
             <form onsubmit="handleChangePasswordSubmit(event)">
                 <div class="form-group" style="margin-bottom: 14px;">
-                    <label>Mevcut Şifre</label>
-                    <input type="password" id="cpCurrentPass" class="scan-input" placeholder="Mevcut parolanızı girin" required autocomplete="current-password">
+                    <label>Current Password</label>
+                    <input type="password" id="cpCurrentPass" class="scan-input" placeholder="Enter your current password" required autocomplete="current-password">
                 </div>
                 <div class="form-group" style="margin-bottom: 14px;">
-                    <label>Yeni Şifre (En az 6 karakter)</label>
-                    <input type="password" id="cpNewPass" class="scan-input" placeholder="Yeni parolanızı girin" required autocomplete="new-password">
+                    <label>New Password (At least 6 characters)</label>
+                    <input type="password" id="cpNewPass" class="scan-input" placeholder="Enter your new password" required autocomplete="new-password">
                 </div>
                 <div class="form-group" style="margin-bottom: 20px;">
-                    <label>Yeni Şifre (Tekrar)</label>
-                    <input type="password" id="cpConfirmPass" class="scan-input" placeholder="Yeni parolanızı tekrar girin" required autocomplete="new-password">
+                    <label>Confirm New Password</label>
+                    <input type="password" id="cpConfirmPass" class="scan-input" placeholder="Re-enter your new password" required autocomplete="new-password">
                 </div>
                 <div style="display: flex; justify-content: flex-end; gap: 10px;">
-                    <button type="button" class="btn-clear" style="padding: 10px 18px;" onclick="closeChangePasswordModalDirect()">Vazgeç</button>
+                    <button type="button" class="btn-clear" style="padding: 10px 18px;" onclick="closeChangePasswordModalDirect()">Cancel</button>
                     <button type="submit" class="btn-scan" id="btnSubmitChangePass" style="padding: 10px 22px;">
-                        <span>&#128274;</span> Şifreyi Güncelle
+                        <span>&#128274;</span> Update Password
                     </button>
                 </div>
             </form>
         </div>
     </div>
 
-    <!-- Detay Modalı -->
+    <!-- Detail Modal -->
     <div id="detailModal" class="modal" onclick="closeModal(event)">
         <div class="modal-body" onclick="event.stopPropagation()">
             <button class="close-btn" onclick="closeModalDirect()">&times;</button>
-            <h3 id="mTarget" style="font-size: 18px; color: #fff; margin-bottom: 4px;">Hedef Analiz Raporu</h3>
+            <h3 id="mTarget" style="font-size: 18px; color: #fff; margin-bottom: 4px;">Target Analysis Report</h3>
             <p id="mSub" style="font-size: 12px; color: var(--accent-cyan); margin-bottom: 16px;"></p>
 
             <div id="mAnalystAlert"></div>
             <div id="mAiTopologyBox"></div>
-            <div class="detail-row"><span class="lbl">Ağ Segmenti (Topoloji)</span><span class="val" id="mSegment"></span></div>
-            <div class="detail-row"><span class="lbl">Çözümlenen IP</span><span class="val" id="mIp"></span></div>
-            <div class="detail-row"><span class="lbl">İlk Tahmin Katmanı (Port)</span><span class="val" id="mPredicted"></span></div>
-            <div class="detail-row"><span class="lbl">DPI Paket İmzası Doğrulama</span><span class="val" id="mDpiSig" style="font-size:11.5px;"></span></div>
-            <div class="detail-row"><span class="lbl">Ciddiyet Ekseni (Severity)</span><span class="val" id="mSev"></span></div>
-            <div class="detail-row"><span class="lbl">Güven Ekseni (Confidence)</span><span class="val" id="mConf"></span></div>
-            <div class="detail-row"><span class="lbl">Taşıma / Protokol Sürümü</span><span class="val" id="mProto"></span></div>
-            <div class="detail-row"><span class="lbl">Müzakere Edilen Cipher / Tünel</span><span class="val" id="mCipher"></span></div>
-            <div class="detail-row"><span class="lbl">Anahtar Takası Durumu</span><span class="val" id="mKex"></span></div>
-            <div class="detail-row"><span class="lbl">Açık Anahtar Tipi & Boyutu</span><span class="val" id="mKey"></span></div>
-            <div class="detail-row"><span class="lbl">Sertifika İmza Algoritması</span><span class="val" id="mSig"></span></div>
-            <div class="detail-row"><span class="lbl">Sertifika Sahibi (Subject)</span><span class="val" id="mSubject" style="font-size:11px;"></span></div>
-            <div class="detail-row"><span class="lbl">Kalan Sertifika Geçerlilik</span><span class="val" id="mExpiry"></span></div>
-            <div class="detail-row"><span class="lbl">Fallback & Downgrade Tespiti</span><span class="val" id="mFallback"></span></div>
+            <div class="detail-row"><span class="lbl">Network Segment (Topology)</span><span class="val" id="mSegment"></span></div>
+            <div class="detail-row"><span class="lbl">Resolved IP</span><span class="val" id="mIp"></span></div>
+            <div class="detail-row"><span class="lbl">Initial Prediction Layer (Port)</span><span class="val" id="mPredicted"></span></div>
+            <div class="detail-row"><span class="lbl">DPI Packet Signature Verification</span><span class="val" id="mDpiSig" style="font-size:11.5px;"></span></div>
+            <div class="detail-row"><span class="lbl">Severity Axis</span><span class="val" id="mSev"></span></div>
+            <div class="detail-row"><span class="lbl">Confidence Axis</span><span class="val" id="mConf"></span></div>
+            <div class="detail-row"><span class="lbl">Transport / Protocol Version</span><span class="val" id="mProto"></span></div>
+            <div class="detail-row"><span class="lbl">Negotiated Cipher / Tunnel</span><span class="val" id="mCipher"></span></div>
+            <div class="detail-row"><span class="lbl">Key Exchange Status</span><span class="val" id="mKex"></span></div>
+            <div class="detail-row"><span class="lbl">Public Key Type &amp; Size</span><span class="val" id="mKey"></span></div>
+            <div class="detail-row"><span class="lbl">Certificate Signature Algorithm</span><span class="val" id="mSig"></span></div>
+            <div class="detail-row"><span class="lbl">Certificate Subject</span><span class="val" id="mSubject" style="font-size:11px;"></span></div>
+            <div class="detail-row"><span class="lbl">Remaining Certificate Validity</span><span class="val" id="mExpiry"></span></div>
+            <div class="detail-row"><span class="lbl">Fallback &amp; Downgrade Detection</span><span class="val" id="mFallback"></span></div>
 
-            <!-- Kriptografik Fallback Menşei (Provenance) & Canlı El Sıkışma Kanıtı Paneli -->
+            <!-- Cryptographic Fallback Provenance & Live Handshake Evidence Panel -->
             <div id="mFallbackEvidenceContainer"></div>
 
-            <!-- Açıklanabilir Skorlama ve En Zayıf Halka Kırılımı -->
+            <!-- Explainable Scoring and Weakest-Link Breakdown -->
             <div id="mScoreBreakdownContainer"></div>
 
             <div class="verdict-box">
-                <strong style="color: var(--danger); display: block; margin-bottom: 6px;">&#9888; Kuantum HNDL Tehdit Analizi:</strong>
+                <strong style="color: var(--danger); display: block; margin-bottom: 6px;">&#9888; Quantum HNDL Threat Analysis:</strong>
                 <p id="mVerdict" style="color: var(--text-primary);"></p>
                 <div style="margin-top: 10px; font-size: 12px; color: var(--accent-cyan);" id="mRec"></div>
             </div>
 
-            <!-- Yapay Zeka (AI) Analist Yorumu (Sadece Belirsiz Bulgular İçin) -->
+            <!-- Artificial Intelligence (AI) Analyst Commentary (Ambiguous Findings Only) -->
             <div class="llm-briefing-section" id="modalLlmSection" style="margin-top: 20px; border-top: 1px solid var(--border); padding-top: 18px;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
                     <h4 style="margin: 0; color: #fff; font-size: 14.5px; display: flex; align-items: center; gap: 8px;">
-                        <span>&#129302;</span> Yapay Zeka (AI) Analist Yorumu
-                        <span id="mAiStatusBadge" style="font-size: 10.5px; padding: 2px 8px; border-radius: 12px; background: rgba(191,90,242,0.15); color: #bf5af2; border: 1px solid rgba(191,90,242,0.35); font-weight: 600;">BELİRSİZ BULGU ANALİZİ</span>
+                        <span>&#129302;</span> AI Analyst Commentary
+                        <span id="mAiStatusBadge" style="font-size: 10.5px; padding: 2px 8px; border-radius: 12px; background: rgba(191,90,242,0.15); color: #bf5af2; border: 1px solid rgba(191,90,242,0.35); font-weight: 600;">AMBIGUOUS FINDING ANALYSIS</span>
                     </h4>
                     <div style="display: flex; gap: 8px;">
-                        <button type="button" id="btnRefreshAiNote" class="btn-preset" style="padding: 5px 12px; font-size: 12px; display: none;" title="Yapay Zeka Yorumunu Yenile" onclick="refreshAiAnalystNote()">
-                            &#128260; AI Notunu Yenile
+                        <button type="button" id="btnRefreshAiNote" class="btn-preset" style="padding: 5px 12px; font-size: 12px; display: none;" title="Refresh AI Commentary" onclick="refreshAiAnalystNote()">
+                            &#128260; Refresh AI Note
                         </button>
                     </div>
                 </div>
 
-                <!-- Yükleniyor Göstergesi -->
+                <!-- Loading Indicator -->
                 <div id="llmLoadingBox" style="display: none; padding: 18px; text-align: center; background: rgba(0, 0, 0, 0.25); border-radius: 8px; border: 1px dashed #bf5af2;">
                     <div class="pulse-dot" style="width: 10px; height: 10px; background: #bf5af2; box-shadow: 0 0 8px #bf5af2;"></div>
-                    <span style="font-size: 12.5px; color: #d988ff; margin-left: 6px;">Yapay zeka belirsiz bulguyu analiz ediyor ve analist notu hazırlıyor...</span>
+                    <span style="font-size: 12.5px; color: #d988ff; margin-left: 6px;">AI is analyzing the ambiguous finding and preparing an analyst note...</span>
                 </div>
 
-                <!-- AI Analist Yorumu Kutusu (Sadece Belirsiz Bulgular İçin) -->
+                <!-- AI Analyst Commentary Box (Ambiguous Findings Only) -->
                 <div id="mAiCommentaryBox" style="display: none;">
-                    <!-- AI Analist Değerlendirmesi -->
+                    <!-- AI Analyst Assessment -->
                     <div style="margin-bottom: 10px; background: rgba(191, 90, 242, 0.08); border: 1px solid rgba(191, 90, 242, 0.35); border-radius: 8px; padding: 12px 14px;">
                         <div style="font-size: 11px; text-transform: uppercase; color: #d988ff; font-weight: 700; margin-bottom: 6px; display: flex; align-items: center; gap: 6px;">
-                            <span>&#128172;</span> AI Analist Değerlendirmesi & Notu
+                            <span>&#128172;</span> AI Analyst Assessment &amp; Note
                         </div>
                         <div id="mAiCommentaryText" style="font-size: 13px; color: #fff; line-height: 1.6;"></div>
                     </div>
 
-                    <!-- Analist Eylem ve Doğrulama Önerisi -->
+                    <!-- Recommended Analyst Action and Verification -->
                     <div style="margin-bottom: 10px; background: rgba(0, 229, 255, 0.05); border: 1px solid rgba(0, 229, 255, 0.25); border-radius: 8px; padding: 12px 14px;">
                         <div style="font-size: 11px; text-transform: uppercase; color: var(--accent-cyan); font-weight: 700; margin-bottom: 6px; display: flex; align-items: center; gap: 6px;">
-                            <span>&#9889;</span> Önerilen Analist Aksiyonu
+                            <span>&#9889;</span> Recommended Analyst Action
                         </div>
                         <div id="mAiRecommendationText" style="font-size: 13px; color: var(--text-primary); line-height: 1.55;"></div>
                     </div>
 
-                    <!-- Meta & Güvenlik Korkuluğu Bilgisi -->
+                    <!-- Meta & Safety Guardrail Info -->
                     <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 4px; font-size: 11px; color: var(--text-muted);">
-                        <span id="mAiSourceMeta">Kaynak: Yapay Zeka (Gemini 2.5 Flash)</span>
+                        <span id="mAiSourceMeta">Source: AI (Gemini 2.5 Flash)</span>
                         <span style="color: #4cd964; font-weight: 600; display: inline-flex; align-items: center; gap: 4px;">
-                            <span>&#128274;</span> Deterministik Zafiyet Skoru Korunur
+                            <span>&#128274;</span> Deterministic Vulnerability Score Preserved
                         </span>
                     </div>
                 </div>
 
-                <!-- Belirsiz Olmayan Doğrulanmış Bulgular İçin Kısıtlama Bildirimi -->
+                <!-- Restriction Notice for Verified Non-Ambiguous Findings -->
                 <div id="mAiRestrictedNotice" style="display: none; padding: 12px 14px; border-radius: 8px; background: rgba(255,255,255,0.02); border: 1px dashed rgba(255,255,255,0.12); color: var(--text-secondary); font-size: 12px; display: flex; align-items: center; gap: 10px;">
                     <span style="font-size: 18px;">ℹ️</span>
-                    <span>Yapay Zeka (AI) analizi yalnızca <strong>"BELİRSİZ: Analist İncelemesi Gerektirir"</strong> durumundaki bulgular için sınırlandırılmıştır. Bu bulgunun protokol ve şifreleme imzası deterministik motor tarafından doğrulanmıştır.</span>
+                    <span>Artificial Intelligence (AI) analysis is restricted strictly to findings with status <strong>"AMBIGUOUS: Requires Analyst Review"</strong>. The protocol and cryptographic signature of this finding have been verified by the deterministic engine.</span>
                 </div>
             </div>
 
-            <!-- Tekil Bulgu PDF İndirme & Modal Alt Çubuğu -->
+            <!-- Single Finding PDF Download & Modal Footer Bar -->
             <div style="margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px;">
-                <button type="button" id="btnDownloadSinglePdf" class="btn-preset" style="padding: 9px 18px; font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 8px; border-color: rgba(255, 149, 0, 0.55); color: #ff9f0a; background: rgba(255, 149, 0, 0.12); cursor: pointer; border-radius: 8px;" onclick="exportSingleFindingPdf()" title="Bu bulgunun renkli detaylı denetim raporunu PDF olarak indir">
-                    <span>&#128196;</span> Bu Bulguyu PDF Olarak İndir
+                <button type="button" id="btnDownloadSinglePdf" class="btn-preset" style="padding: 9px 18px; font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 8px; border-color: rgba(255, 149, 0, 0.55); color: #ff9f0a; background: rgba(255, 149, 0, 0.12); cursor: pointer; border-radius: 8px;" onclick="exportSingleFindingPdf()" title="Download this finding's color-coded detailed audit report as PDF">
+                    <span>&#128196;</span> Download This Finding as PDF
                 </button>
                 <button type="button" class="btn-preset" style="padding: 9px 16px; font-size: 13px; border-radius: 8px; cursor: pointer;" onclick="closeModalDirect()">
-                    Kapat
+                    Close
                 </button>
             </div>
         </div>
     </div>
 
-    <!-- TEST SİNYALİ ÜRETME MODALI -->
+    <!-- SYNTHETIC TEST SIGNAL MODAL -->
     <div id="modalTestSignal" class="modal" onclick="closeTestSignalModal(event)">
         <div class="modal-body" style="max-width: 520px;" onclick="event.stopPropagation()">
             <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 18px;">
                 <h3 style="margin: 0; color: #fff; font-size: 16px; display: flex; align-items: center; gap: 8px;">
-                    <span>&#129514;</span> Sentetik CT Test Sinyali Enjekte Et
+                    <span>&#129514;</span> Inject Synthetic CT Test Signal
                 </h3>
                 <span class="close-btn" onclick="closeTestSignalModal()" style="cursor: pointer; font-size: 20px; color: var(--text-muted);">&times;</span>
             </div>
             <p style="font-size: 12.5px; color: var(--text-secondary); margin-top: 0; margin-bottom: 16px;">
-                Gerçek zamanlı CT log akışını beklemeden, kural setinizi, alarm mekanizmasını ve CBOM korelasyonunu anında test etmek için sentetik bir sertifika olayı oluşturun.
+                Create a synthetic certificate event to immediately test your ruleset, alerting mechanism, and CBOM correlation without waiting for the live CT log stream.
             </p>
             <div class="form-group" style="margin-bottom: 12px;">
-                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 5px;">Hedef Domain / SAN (Örn: api.kurum.com veya panoptext.local)</label>
-                <input type="text" id="testSignalDomain" value="api.kurum.com" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;">
+                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 5px;">Target Domain / SAN (e.g., api.company.com or panoptext.local)</label>
+                <input type="text" id="testSignalDomain" value="api.company.com" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;">
             </div>
             <div class="form-group" style="margin-bottom: 12px;">
-                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 5px;">Veren Sertifika Otoritesi (CA / Issuer)</label>
+                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 5px;">Issuing Certificate Authority (CA / Issuer)</label>
                 <input type="text" id="testSignalIssuer" value="CN=Rogue Malicious Authority, O=Unknown Rogue CA, C=RU" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;">
             </div>
             <div class="form-group" style="margin-bottom: 18px;">
-                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 5px;">Simüle Edilen Kaynak</label>
+                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 5px;">Simulated Source</label>
                 <select id="testSignalSource" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px;">
-                    <option value="TEST_INJECTION">Sentetik Test (Manual Injection)</option>
-                    <option value="CERTSTREAM">Certstream Akışı Simülasyonu</option>
-                    <option value="CRTSH_POLL">crt.sh Sorgusu Simülasyonu</option>
+                    <option value="TEST_INJECTION">Synthetic Test (Manual Injection)</option>
+                    <option value="CERTSTREAM">Certstream Stream Simulation</option>
+                    <option value="CRTSH_POLL">crt.sh Query Simulation</option>
                 </select>
             </div>
             <div style="display: flex; justify-content: flex-end; gap: 10px;">
-                <button type="button" class="btn-clear" onclick="closeTestSignalModal()">İptal</button>
+                <button type="button" class="btn-clear" onclick="closeTestSignalModal()">Cancel</button>
                 <button type="button" class="btn-primary" style="background: #bf5af2; border-color: #bf5af2;" onclick="submitTestSignal()">
-                    <span>&#9889;</span> Sinyali Gönder
+                    <span>&#9889;</span> Send Signal
                 </button>
             </div>
         </div>
     </div>
 
-    <!-- BGP SENTETİK TEST SİNYALİ MODALI -->
+    <!-- BGP SYNTHETIC TEST SIGNAL MODAL -->
     <div id="bgpTestModal" class="modal" onclick="closeBgpTestModal(event)">
         <div class="modal-body" style="max-width: 560px;" onclick="event.stopPropagation()">
             <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 18px;">
                 <h3 style="margin: 0; color: #fff; font-size: 16px; display: flex; align-items: center; gap: 8px;">
-                    <span>&#129514;</span> BGP Telemetri & Hijack Test Sinyali Enjekte Et
+                    <span>&#129514;</span> Inject BGP Telemetry &amp; Hijack Test Signal
                 </h3>
                 <span class="close-btn" onclick="closeBgpTestModal()" style="cursor: pointer; font-size: 20px; color: var(--text-muted);">&times;</span>
             </div>
             <p style="font-size: 12.5px; color: var(--text-secondary); margin-top: 0; margin-bottom: 16px;">
-                Gerçek zamanlı RIPE RIS stream'ini beklemeden; Subprefix Hijack, RPKI ihlali, kademeli Dwell Time ve CBOM korelasyonunu anında test etmek için sentetik BGP anonsu üretin.
+                Generate a synthetic BGP announcement to immediately test Subprefix Hijack, RPKI violation, tiered Dwell Time, and CBOM correlation without waiting for the live RIPE RIS stream.
             </p>
             <div class="form-group" style="margin-bottom: 12px;">
-                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 5px;">Hazır Test Senaryosu</label>
+                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 5px;">Preset Test Scenario</label>
                 <select id="bgpPresetScenario" onchange="onBgpPresetScenarioChange()" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px;">
-                    <option value="HNDL_SUBPREFIX_HIJACK">1) Kritik Subprefix Hijack (RPKI INVALID, 203.0.113.0/24 AS64500 - HNDL Fast-Track)</option>
-                    <option value="EXACT_ORIGIN_CHANGE">2) Exact Prefix Origin Değişimi (RPKI NOT_FOUND, 198.51.100.0/24 AS64501 - Dwell Time Gözlem)</option>
-                    <option value="CDN_ANYCAST_FAILOVER">3) Yetkili CDN Geçişi (Cloudflare AS13335 - Otomatik Muafiyet)</option>
-                    <option value="SHADOW_IT_HIJACK">4) CBOM Dışı Bilinmeyen Prefix (103.21.244.0/24 AS65000 - Gölge IT Tespiti)</option>
-                    <option value="CUSTOM">5) Özel / Manuel Parametre Girişi</option>
+                    <option value="HNDL_SUBPREFIX_HIJACK">1) Critical Subprefix Hijack (RPKI INVALID, 203.0.113.0/24 AS64500 - HNDL Fast-Track)</option>
+                    <option value="EXACT_ORIGIN_CHANGE">2) Exact Prefix Origin Change (RPKI NOT_FOUND, 198.51.100.0/24 AS64501 - Dwell Time Observation)</option>
+                    <option value="CDN_ANYCAST_FAILOVER">3) Authorized CDN Failover (Cloudflare AS13335 - Automatic Exemption)</option>
+                    <option value="SHADOW_IT_HIJACK">4) Unknown Non-CBOM Prefix (103.21.244.0/24 AS65000 - Shadow IT Detection)</option>
+                    <option value="CUSTOM">5) Custom / Manual Parameter Entry</option>
                 </select>
             </div>
             <div class="form-group" style="margin-bottom: 12px;">
-                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 5px;">Anons Edilen Prefix (CIDR)</label>
+                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 5px;">Announced Prefix (CIDR)</label>
                 <input type="text" id="bgpTestPrefix" value="203.0.113.0/24" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;">
             </div>
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
@@ -10400,33 +10489,33 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     <input type="number" id="bgpTestOriginAs" value="64500" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;">
                 </div>
                 <div class="form-group">
-                    <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 5px;">RPKI Doğrulama Durumu</label>
+                    <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 5px;">RPKI Validation Status</label>
                     <select id="bgpTestRpki" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px;">
-                        <option value="INVALID" selected>INVALID (Geçersiz / ROA İhlali)</option>
-                        <option value="NOT_FOUND">NOT_FOUND (ROA Kaydı Yok)</option>
-                        <option value="VALID">VALID (Doğrulanmış ROA)</option>
+                        <option value="INVALID" selected>INVALID (Invalid / ROA Violation)</option>
+                        <option value="NOT_FOUND">NOT_FOUND (No ROA Record)</option>
+                        <option value="VALID">VALID (Verified ROA)</option>
                     </select>
                 </div>
             </div>
             <div class="form-group" style="margin-bottom: 18px;">
-                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 5px;">Simüle Edilen AS Path (Boşlukla ayrılmış ASN)</label>
+                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 5px;">Simulated AS Path (Space-separated ASNs)</label>
                 <input type="text" id="bgpTestAsPath" value="174 3356 64500" style="width: 100%; padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;">
             </div>
             <div style="display: flex; justify-content: flex-end; gap: 10px;">
-                <button type="button" class="btn-clear" onclick="closeBgpTestModal()">İptal</button>
+                <button type="button" class="btn-clear" onclick="closeBgpTestModal()">Cancel</button>
                 <button type="button" class="btn-primary" style="background: #bf5af2; border-color: #bf5af2;" onclick="submitBgpTestSignal()">
-                    <span>&#9889;</span> BGP Sinyalini Gönder
+                    <span>&#9889;</span> Send BGP Signal
                 </button>
             </div>
         </div>
     </div>
 
-    <!-- SYSLOG / SIEM HEDEFİ EKLEME & DÜZENLEME MODALI -->
+    <!-- ADD / EDIT SYSLOG / SIEM TARGET MODAL -->
     <div id="modalSyslogServer" class="modal" onclick="closeSyslogServerModal(event)">
         <div class="modal-body" style="max-width: 580px;" onclick="event.stopPropagation()">
             <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 18px;">
                 <h3 style="margin: 0; color: #fff; font-size: 16px; display: flex; align-items: center; gap: 8px;">
-                    <span>&#128228;</span> <span id="modalSyslogTitle">Yeni Syslog / SIEM Hedefi</span>
+                    <span>&#128228;</span> <span id="modalSyslogTitle">New Syslog / SIEM Target</span>
                 </h3>
                 <span class="close-btn" onclick="closeSyslogServerModal()" style="cursor: pointer; font-size: 20px; color: var(--text-muted);">&times;</span>
             </div>
@@ -10435,24 +10524,24 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
             <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 12px; margin-bottom: 14px;">
                 <div class="form-group">
-                    <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Entegrasyon Adı</label>
-                    <input type="text" id="modalSyslogName" placeholder="Örn: Splunk Enterprise SIEM" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px;">
+                    <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Integration Name</label>
+                    <input type="text" id="modalSyslogName" placeholder="e.g., Splunk Enterprise SIEM" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px;">
                 </div>
                 <div class="form-group">
-                    <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Hedef Durumu</label>
+                    <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Target Status</label>
                     <div style="display: flex; align-items: center; height: 38px;">
                         <label class="switch" style="margin-right: 8px;">
                             <input type="checkbox" id="modalSyslogEnabled" checked>
                             <span class="slider round"></span>
                         </label>
-                        <span style="font-size: 12px; color: var(--text-secondary);">Etkin</span>
+                        <span style="font-size: 12px; color: var(--text-secondary);">Enabled</span>
                     </div>
                 </div>
             </div>
 
             <div style="display: grid; grid-template-columns: 1fr 2fr 1fr; gap: 12px; margin-bottom: 14px;">
                 <div class="form-group">
-                    <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Protokol</label>
+                    <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Protocol</label>
                     <select id="modalSyslogProtocol" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px;">
                         <option value="UDP">UDP</option>
                         <option value="TCP">TCP</option>
@@ -10460,7 +10549,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 </div>
                 <div class="form-group">
                     <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Syslog IP / Host</label>
-                    <input type="text" id="modalSyslogHost" placeholder="Örn: 203.0.113.10 veya siem.example.invalid" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;">
+                    <input type="text" id="modalSyslogHost" placeholder="e.g., 203.0.113.10 or siem.example.invalid" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;">
                 </div>
                 <div class="form-group">
                     <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Port</label>
@@ -10470,9 +10559,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px;">
                 <div class="form-group">
-                    <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Facility (Tesis Kodu)</label>
+                    <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Facility Code</label>
                     <select id="modalSyslogFacility" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px;">
-                        <option value="16">LOCAL0 (16) - Güvenlik / Özel</option>
+                        <option value="16">LOCAL0 (16) - Security / Custom</option>
                         <option value="17">LOCAL1 (17)</option>
                         <option value="18">LOCAL2 (18)</option>
                         <option value="19">LOCAL3 (19)</option>
@@ -10480,32 +10569,32 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <option value="21">LOCAL5 (21)</option>
                         <option value="22">LOCAL6 (22)</option>
                         <option value="23">LOCAL7 (23)</option>
-                        <option value="1">USER (1) - Kullanıcı Seviyesi</option>
-                        <option value="3">DAEMON (3) - Sistem Servisleri</option>
+                        <option value="1">USER (1) - User Level</option>
+                        <option value="3">DAEMON (3) - System Daemons</option>
                     </select>
                 </div>
                 <div class="form-group">
-                    <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Uygulama Adı (App-Name)</label>
+                    <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Application Name (App-Name)</label>
                     <input type="text" id="modalSyslogAppName" value="PanoptextQ" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px; font-family: monospace;">
                 </div>
             </div>
 
             <div class="form-group" style="margin-bottom: 18px;">
-                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Açıklama / Not (İsteğe bağlı)</label>
-                <input type="text" id="modalSyslogDesc" placeholder="Örn: Splunk HEC/Syslog alıcısı veya Yedek SOC Rsyslog düğümü" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px;">
+                <label style="font-size: 12px; color: var(--text-secondary); display: block; margin-bottom: 6px; font-weight: 600;">Description / Note (Optional)</label>
+                <input type="text" id="modalSyslogDesc" placeholder="e.g., Splunk HEC/Syslog receiver or Backup SOC Rsyslog node" style="width: 100%; padding: 10px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 8px; color: #fff; font-size: 13px;">
             </div>
 
-            <!-- Modal Test Sonucu Kutusu -->
+            <!-- Modal Test Result Box -->
             <div id="modalSyslogTestResult" style="display: none; margin-bottom: 16px; padding: 12px 14px; border-radius: 8px; font-size: 12.5px; line-height: 1.45;"></div>
 
             <div style="display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--border); padding-top: 16px;">
                 <button type="button" id="btnModalTestSyslog" class="btn-scan" style="background: rgba(0, 229, 255, 0.12); border-color: var(--accent-cyan); color: #fff; padding: 8px 16px; font-size: 12.5px;" onclick="testModalSyslogConnection()">
-                    <span id="btnModalTestSyslogIcon">&#9889;</span> Bağlantıyı Test Et
+                    <span id="btnModalTestSyslogIcon">&#9889;</span> Test Connection
                 </button>
                 <div style="display: flex; gap: 10px;">
-                    <button type="button" class="btn-clear" onclick="closeSyslogServerModal()">İptal</button>
+                    <button type="button" class="btn-clear" onclick="closeSyslogServerModal()">Cancel</button>
                     <button type="button" class="btn-primary" onclick="saveModalSyslogServer()">
-                        <span>&#128190;</span> Kaydet
+                        <span>&#128190;</span> Save
                     </button>
                 </div>
             </div>
@@ -10532,10 +10621,10 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         /* ---------------------------------------------------- */
-        /* Özel Bilgi / Bildirim Modalı                         */
+        /* Custom Info / Notification Modal                     */
         /* ---------------------------------------------------- */
         function showNotice(title, message, iconHtml) {
-            document.getElementById('noticeTitle').textContent = title || 'Bilgi';
+            document.getElementById('noticeTitle').textContent = title || 'Info';
             document.getElementById('noticeMsg').textContent = message || '';
             const iconEl = document.getElementById('noticeIcon');
             if (iconHtml) {
@@ -10553,7 +10642,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         function showConfirm(title, message, onConfirm) {
-            document.getElementById('noticeTitle').textContent = title || 'Onay';
+            document.getElementById('noticeTitle').textContent = title || 'Confirmation';
             document.getElementById('noticeMsg').textContent = message || '';
             document.getElementById('noticeIcon').innerHTML = `<span style="font-size: 38px; color: #ffcc00;">&#9888;</span>`;
             document.getElementById('noticeBtnCancel').style.display = 'inline-block';
@@ -10576,11 +10665,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             if (cb && typeof cb === 'function') cb();
         }
 
-        window.alert = function(msg) { showNotice('Bilgi', msg); };
+        window.alert = function(msg) { showNotice('Info', msg); };
 
         /* ---------------------------------------------------- */
         /* ---------------------------------------------------- */
-        /* Oturum Doğrulama ve Yönetimi                         */
+        /* Session Authentication and Management                */
         /* ---------------------------------------------------- */
         function getStoredAuthToken() {
             try {
@@ -10621,7 +10710,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const res = await fetch(url, options);
             if (res.status === 401 && url !== '/api/login') {
                 showLoginScreen();
-                throw new Error("Oturum süreniz doldu veya giriş yapmadınız.");
+                throw new Error("Your session has expired or you are not logged in.");
             }
             if (res.status === 403 && url !== '/api/license/status' && url !== '/api/license/activate' && url !== '/api/license/deactivate') {
                 try {
@@ -10692,11 +10781,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             if (cRole) cRole.textContent = user.role;
             updateUserAvatarUI(user);
 
-            // Lisans durumunu sorgula. Aktif değilse karantinaya al ve sadece lisans ekranına yönlendir
+            // Query license status. If inactive, quarantine and redirect to the license view only
             const lic = await fetchLicenseStatus();
             if (!lic || !lic.is_active) {
                 switchView('license-settings');
-                showNotice('Lisans Gerekli', 'Panoptext.Q lisansı aktif değildir. Güvenlik ve modül karantinası devrededir. Lütfen Ayarlar > Lisans Yönetimi menüsünden lisans anahtarınızı doğrulayınız.', '<span style="font-size:38px; color:#ff3b30;">&#128274;</span>');
+                showNotice('License Required', 'The Panoptext.Q license is not active. Security and module quarantine is enabled. Please validate your license key under Settings > License Management.', '<span style="font-size:38px; color:#ff3b30;">&#128274;</span>');
                 return;
             }
 
@@ -10718,10 +10807,10 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const uname = unameInput ? unameInput.value.trim() : '';
             const pass = passInput ? passInput.value : '';
             if (!uname || !pass) {
-                if (errEl) { errEl.textContent = 'Lütfen kullanıcı adı ve şifrenizi girin.'; errEl.style.display = 'block'; }
+                if (errEl) { errEl.textContent = 'Please enter your username and password.'; errEl.style.display = 'block'; }
                 return false;
             }
-            if (btn) { btn.disabled = true; btn.innerHTML = '<span>⏳</span> Giriş Yapılıyor...'; }
+            if (btn) { btn.disabled = true; btn.innerHTML = '<span>⏳</span> Signing In...'; }
             try {
                 const res = await fetch('/api/login', {
                     method: 'POST',
@@ -10733,16 +10822,16 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     if (passInput) passInput.value = '';
                     if (data.token) setStoredAuthToken(data.token);
                     onLoginSuccess({ username: data.username, role: data.role, token: data.token });
-                    showToast(`Giriş başarılı (Argon2id Korumalı). Hoş geldiniz, ${data.username}!`, 'success');
+                    showToast(`Login successful (Argon2id Protected). Welcome, ${data.username}!`, 'success');
                 } else {
-                    if (errEl) { errEl.textContent = data.error || 'Giriş başarısız. Kullanıcı adı veya şifre hatalı.'; errEl.style.display = 'block'; }
+                    if (errEl) { errEl.textContent = data.error || 'Login failed. Invalid username or password.'; errEl.style.display = 'block'; }
                     if (passInput) passInput.focus();
                 }
             } catch (err) {
-                console.error("Login hatası:", err);
-                if (errEl) { errEl.textContent = 'Sunucuyla bağlantı kurulamadı: ' + (err.message || err); errEl.style.display = 'block'; }
+                console.error("Login error:", err);
+                if (errEl) { errEl.textContent = 'Could not connect to server: ' + (err.message || err); errEl.style.display = 'block'; }
             } finally {
-                if (btn) { btn.disabled = false; btn.innerHTML = '<span>&#128274;</span> Güvenli Giriş Yap (Argon2id)'; }
+                if (btn) { btn.disabled = false; btn.innerHTML = '<span>&#128274;</span> Secure Login (Argon2id)'; }
             }
             return false;
         });
@@ -10751,11 +10840,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         async function handleLogout() {
             try { await apiFetch('/api/logout', { method: 'POST' }); } catch (e) {}
             showLoginScreen();
-            showToast('Oturum kapatıldı.', 'info');
+            showToast('Logged out.', 'info');
         }
 
         /* ---------------------------------------------------- */
-        /* Menü & Sayfa Geçişleri                               */
+        /* Menu & View Transitions                              */
         /* ---------------------------------------------------- */
         function toggleDrawer(openOrEvent) {
             if (openOrEvent && typeof openOrEvent.stopPropagation === 'function') {
@@ -10799,9 +10888,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         function switchView(viewName) {
-            // Lisans Gatekeeper: Aktif lisans yoksa sadece license-settings görünümüne izin verilir
+            // License Gatekeeper: Without an active license, only the license-settings view is permitted
             if (window.currentLicenseInfo && !window.currentLicenseInfo.is_active && viewName !== 'license-settings') {
-                showNotice('Lisans Gerekli', 'Geçerli bir lisans olmadan sistem modüllerine erişilemez. Lütfen Ayarlar > Lisans Yönetimi menüsünden lisans anahtarınızı aktifleştirin.', '<span style="font-size:38px; color:#ff3b30;">&#128274;</span>');
+                showNotice('License Required', 'System modules cannot be accessed without a valid license. Please activate your license key under Settings > License Management.', '<span style="font-size:38px; color:#ff3b30;">&#128274;</span>');
                 viewName = 'license-settings';
             }
 
@@ -10810,20 +10899,20 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             document.querySelectorAll('.nav-subitem').forEach(el => el.classList.remove('active'));
 
             const titleMap = {
-                'dashboard': 'Panoptext.Q | Kontrol Paneli',
-                'tasks': 'Panoptext.Q | Tarama Görevleri',
-                'hndl-signals': 'Panoptext.Q | HNDL Sinyal İzleme & Tehdit Korelasyonu',
-                'bgp-monitor': 'Panoptext.Q | BGP Rota & Anomali İzleme',
-                'bgp-settings': 'Panoptext.Q | BGP & Prefix Yapılandırması',
-                'user-settings': 'Panoptext.Q | Kullanıcı Ayarları',
-                'kms-settings': 'Panoptext.Q | KMS / HSM & PQC Yönetimi',
-                'topology-settings': 'Panoptext.Q | Kurumsal Ağ Topolojisi & Segmentler',
-                'llm-settings': 'Panoptext.Q | LLM Entegrasyonu & Raporlama',
-                'ct-settings': 'Panoptext.Q | CT Log & Sinyal Ayarları',
-                'syslog-settings': 'Panoptext.Q | Syslog & SIEM Entegrasyonu',
-                'pdf-template': 'Panoptext.Q | PDF Rapor Şablonu',
-                'license-settings': 'Panoptext.Q | Lisans & Abonelik Yönetimi',
-                'settings': 'Panoptext.Q | Genel Parametreler'
+                'dashboard': 'Panoptext.Q | Dashboard',
+                'tasks': 'Panoptext.Q | Scan Tasks',
+                'hndl-signals': 'Panoptext.Q | HNDL Signal Monitoring & Threat Correlation',
+                'bgp-monitor': 'Panoptext.Q | BGP Route & Anomaly Monitoring',
+                'bgp-settings': 'Panoptext.Q | BGP & Prefix Configuration',
+                'user-settings': 'Panoptext.Q | User Settings',
+                'kms-settings': 'Panoptext.Q | KMS / HSM & PQC Management',
+                'topology-settings': 'Panoptext.Q | Enterprise Network Topology & Segments',
+                'llm-settings': 'Panoptext.Q | LLM Integration & Reporting',
+                'ct-settings': 'Panoptext.Q | CT Log & Signal Settings',
+                'syslog-settings': 'Panoptext.Q | Syslog & SIEM Integration',
+                'pdf-template': 'Panoptext.Q | PDF Report Template',
+                'license-settings': 'Panoptext.Q | License & Subscription Management',
+                'settings': 'Panoptext.Q | General Parameters'
             };
 
             const targetView = document.getElementById(`view-${viewName}`);
@@ -10889,7 +10978,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         window.toggleSettingsSubmenu = toggleSettingsSubmenu;
 
         /* ---------------------------------------------------- */
-        /* KMS / HSM Fonksiyonları                              */
+        /* KMS / HSM Functions                                  */
         /* ---------------------------------------------------- */
         async function fetchKMSStatus() {
             try {
@@ -10897,13 +10986,13 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 if (!res.ok) return;
                 const data = await res.json();
                 document.getElementById('kmsKeyId').textContent = data.master_key_id || '-';
-                document.getElementById('kmsKeyRotated').textContent = data.rotated_at ? `Son Rotasyon: ${data.rotated_at}` : 'İlk Kurulum (Aktif)';
-                document.getElementById('kmsOpsCount').textContent = `${data.total_crypto_ops || 0} İşlem`;
+                document.getElementById('kmsKeyRotated').textContent = data.rotated_at ? `Last Rotation: ${data.rotated_at}` : 'Initial Setup (Active)';
+                document.getElementById('kmsOpsCount').textContent = `${data.total_crypto_ops || 0} Ops`;
 
                 const tbody = document.getElementById('kmsAuditTableBody');
                 if (tbody && data.audit_log) {
                     if (data.audit_log.length === 0) {
-                        tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; padding:20px; color:var(--text-muted);">Henüz bir denetim kaydı bulunmuyor.</td></tr>`;
+                        tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; padding:20px; color:var(--text-muted);">No audit log entries found yet.</td></tr>`;
                     } else {
                         tbody.innerHTML = '';
                         data.audit_log.forEach(l => {
@@ -10919,29 +11008,29 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     }
                 }
             } catch (err) {
-                console.error('KMS durumu alınamadı:', err);
+                console.error('Failed to fetch KMS status:', err);
             }
         }
 
         async function triggerKeyRotation() {
-            showConfirm('Master Key Rotasyonu', 'KMS Master KEK anahtarını şimdi döndürmek (rotate) istediğinize emin misiniz? Yeni bir 256-bit KEK üretilecek ve denetim kaydı işlenecektir.', async () => {
+            showConfirm('Master Key Rotation', 'Are you sure you want to rotate the KMS Master KEK key now? A new 256-bit KEK will be generated and an audit entry will be logged.', async () => {
                 try {
                     const res = await apiFetch('/api/kms/rotate', { method: 'POST' });
                     const data = await res.json();
                     if (res.ok) {
-                        showNotice('Bilgi', `Master KEK başarıyla döndürüldü. Yeni Anahtar ID: ${data.new_key_id}`);
+                        showNotice('Info', `Master KEK rotated successfully. New Key ID: ${data.new_key_id}`);
                         await fetchKMSStatus();
                     } else {
-                        showNotice('Hata', data.error || 'Rotasyon başarısız.', '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                        showNotice('Error', data.error || 'Rotation failed.', '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
                     }
                 } catch (err) {
-                    showNotice('Hata', 'İstek başarısız: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                    showNotice('Error', 'Request failed: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
                 }
             });
         }
 
         /* ---------------------------------------------------- */
-        /* Kullanıcı Yönetimi                                   */
+        /* User Management                                      */
         /* ---------------------------------------------------- */
         async function fetchUsers() {
             try {
@@ -10950,7 +11039,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 currentUsers = await res.json();
                 renderUsersTable();
             } catch (err) {
-                console.error('Kullanıcılar yüklenemedi:', err);
+                console.error('Failed to load users:', err);
             }
         }
 
@@ -10958,7 +11047,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const tbody = document.getElementById('usersTableBody');
             if (!tbody) return;
             if (currentUsers.length === 0) {
-                tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; padding: 24px; color: var(--text-muted);">Kayıtlı kullanıcı bulunamadı.</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; padding: 24px; color: var(--text-muted);">No registered users found.</td></tr>`;
                 return;
             }
 
@@ -10971,19 +11060,19 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <div style="display: flex; align-items: center; gap: 8px;">
                             <span style="font-size: 16px;">&#128100;</span>
                             <strong style="color: #fff;">${escapeHtml(u.username)}</strong>
-                            ${isSys ? '<span class="status-pill pill-compliant" style="font-size:10px; padding: 2px 6px;">Sistem Hesabı</span>' : ''}
+                            ${isSys ? '<span class="status-pill pill-compliant" style="font-size:10px; padding: 2px 6px;">System Account</span>' : ''}
                         </div>
                     </td>
                     <td><span style="color: var(--accent-cyan); font-weight: 500;">${escapeHtml(u.role)}</span></td>
                     <td><span style="font-family: monospace; font-size: 12px; color: var(--text-secondary);">${escapeHtml(u.created_at || '-')}</span></td>
                     <td>
                         <span class="status-pill pill-compliant">
-                            <span style="width: 6px; height: 6px; background: var(--success); border-radius: 50%;"></span> Aktif (Argon2id)
+                            <span style="width: 6px; height: 6px; background: var(--success); border-radius: 50%;"></span> Active (Argon2id)
                         </span>
                     </td>
                     <td>
-                        ${isSys ? '<span style="color: var(--text-muted); font-size: 12px; font-style: italic;">Silinemez</span>' :
-                        `<button class="btn-preset" style="border-color: rgba(255, 59, 48, 0.4); color: #ff8080;" onclick="deleteUser('${escapeHtml(u.username)}')">&#128465; Sil</button>`}
+                        ${isSys ? '<span style="color: var(--text-muted); font-size: 12px; font-style: italic;">Cannot Delete</span>' :
+                        `<button class="btn-preset" style="border-color: rgba(255, 59, 48, 0.4); color: #ff8080;" onclick="deleteUser('${escapeHtml(u.username)}')">&#128465; Delete</button>`}
                     </td>
                 `;
                 tbody.appendChild(tr);
@@ -11006,20 +11095,20 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 });
                 const data = await res.json();
                 if (res.ok) {
-                    showNotice('Bilgi', `'${uname}' kullanıcısı Argon2id ile başarıyla oluşturuldu.`);
+                    showNotice('Info', `User '${uname}' created successfully with Argon2id.`);
                     document.getElementById('newUsername').value = '';
                     document.getElementById('newPassword').value = '';
                     await fetchUsers();
                 } else {
-                    showNotice('Hata', data.error || 'Kullanıcı eklenemedi.', '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                    showNotice('Error', data.error || 'Failed to add user.', '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
                 }
             } catch (err) {
-                showNotice('Hata', 'İstek başarısız: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                showNotice('Error', 'Request failed: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
             }
         }
 
         function deleteUser(username) {
-            showConfirm('Kullanıcıyı Sil', `'${username}' kullanıcısını sistemden kaldırmak istediğinize emin misiniz?`, async () => {
+            showConfirm('Delete User', `Are you sure you want to remove user '${username}' from the system?`, async () => {
                 try {
                     const res = await apiFetch('/api/users/delete', {
                         method: 'POST',
@@ -11028,19 +11117,19 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     });
                     const data = await res.json();
                     if (res.ok) {
-                        showNotice('Bilgi', `'${username}' kullanıcısı sistemden silindi.`);
+                        showNotice('Info', `User '${username}' has been deleted from the system.`);
                         await fetchUsers();
                     } else {
-                        showNotice('Hata', data.error || 'Kullanıcı silinemedi.', '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                        showNotice('Error', data.error || 'Failed to delete user.', '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
                     }
                 } catch (err) {
-                    showNotice('Hata', 'İstek başarısız: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                    showNotice('Error', 'Request failed: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
                 }
             });
         }
 
         /* ---------------------------------------------------- */
-        /* Kontrol Paneli & Canlı Tarama Fonksiyonları         */
+        /* Dashboard & Live Scan Functions                      */
         /* ---------------------------------------------------- */
         async function fetchInventory(notifyUser = false) {
             try {
@@ -11050,12 +11139,12 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 renderTable();
                 updateStats();
                 if (notifyUser) {
-                    showToast(`${currentAssets.length} adet bulgu güncellendi.`, 'info');
+                    showToast(`${currentAssets.length} findings updated.`, 'info');
                 }
             } catch (err) {
-                console.error('Envanter yüklenemedi:', err);
+                console.error('Failed to load inventory:', err);
                 if (notifyUser) {
-                    showToast('Bulgular alınırken hata oluştu.', 'error');
+                    showToast('Error loading findings.', 'error');
                 }
             }
         }
@@ -11111,7 +11200,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             document.getElementById('statLegacy').innerText = legacy;
             document.getElementById('statCompliant').innerText = hybrid + compliant;
 
-            // Filtre Çubuğu Sayaçları (Kuantum Sınıfı)
+            // Filter Bar Counters (Quantum Classification)
             const elAll = document.getElementById('cntFilterAll'); if (elAll) elAll.innerText = total;
             const elRev = document.getElementById('cntFilterReview'); if (elRev) elRev.innerText = review;
             const elHndl = document.getElementById('cntFilterHndl'); if (elHndl) elHndl.innerText = critical;
@@ -11128,7 +11217,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <td colspan="8">
                             <div class="empty-state">
                                 <div class="empty-state-icon">&#128269;</div>
-                                <p>Henüz taranmış bir hedef bulunmuyor. Yukarıdaki panelden bir IP/host girerek gerçek ağ taraması başlatabilirsiniz.</p>
+                                <p>No targets have been scanned yet. Enter an IP/host in the panel above to start a live network scan.</p>
                             </div>
                         </td>
                     </tr>
@@ -11169,9 +11258,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     tbody.innerHTML = `
                         <tr>
                             <td colspan="8" style="text-align: center; padding: 36px; color: var(--text-muted);">
-                                <div>"<strong>${escapeHtml(inventorySearchQuery)}</strong>" aramasıyla eşleşen bulgu bulunamadı.</div>
+                                <div>No findings matched the search "<strong>${escapeHtml(inventorySearchQuery)}</strong>".</div>
                                 <button type="button" class="btn-preset" onclick="clearInventorySearch()" style="margin-top: 10px; padding: 5px 12px; font-size: 12px; cursor: pointer;">
-                                    Aramayı Temizle
+                                    Clear Search
                                 </button>
                             </td>
                         </tr>
@@ -11180,7 +11269,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     tbody.innerHTML = `
                         <tr>
                             <td colspan="8" style="text-align: center; padding: 36px; color: var(--text-muted);">
-                                Bu filtre kategorisinde eşleşen varlık bulunmuyor.
+                                No assets match this filter category.
                             </td>
                         </tr>
                     `;
@@ -11190,7 +11279,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
             tbody.innerHTML = '';
             filtered.forEach(asset => {
-                // Sınıflandırma Hapı
+                // Classification Pill
                 let pillClass = 'pill-critical';
                 if (asset.classification === 'PQC_COMPLIANT') pillClass = 'pill-compliant';
                 else if (asset.classification === 'TRANSITIONAL_HYBRID') pillClass = 'pill-transitional';
@@ -11198,7 +11287,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 else if (asset.classification === 'UNCERTAIN_REVIEW' || asset.analyst_queue) pillClass = 'pill-review';
                 else if (asset.classification === 'INFO_OPERATIONAL') pillClass = 'pill-operational';
 
-                // Ciddiyet (Severity) Rozeti
+                // Severity Badge
                 const sev = (asset.severity || 'MEDIUM').toUpperCase();
                 let sevClass = 'sev-medium';
                 if (sev === 'CRITICAL') sevClass = 'sev-critical';
@@ -11207,13 +11296,13 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 else if (sev === 'LOW') sevClass = 'sev-low';
                 else if (sev === 'COMPLIANT' || sev === 'SAFE') sevClass = 'sev-safe';
 
-                // Güven (Confidence) Rozeti
+                // Confidence Badge
                 const confPct = asset.confidence_pct || 50;
                 let confClass = 'conf-mid';
                 if (confPct >= 85) confClass = 'conf-high';
                 else if (confPct < 50) confClass = 'conf-low';
 
-                // Risk Skoru Rozeti
+                // Risk Score Badge
                 let scoreClass = 'score-high';
                 if (asset.risk_score < 40) scoreClass = 'score-low';
                 else if (asset.risk_score < 70) scoreClass = 'score-mid';
@@ -11228,7 +11317,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                                 <span style="display:inline-flex; align-items:center; gap:4px; font-size:10.5px; padding:1px 6px; border-radius:4px; background:rgba(0,229,255,0.12); color:${escapeHtml(asset.network_color || 'var(--accent-cyan)')}; border:1px solid rgba(0,229,255,0.3);">
                                     &#127760; ${escapeHtml(asset.network_segment)}
                                 </span>
-                                ${asset.discovery_method === 'PASİF_DİNLEME_SNIFFER' ? `<span style="font-size:10px; padding:1px 5px; border-radius:4px; background:rgba(191,90,242,0.18); color:#bf5af2; border:1px solid rgba(191,90,242,0.4); margin-left:3px;">&#129416; Sniffer</span>` : ''}
+                                ${(asset.discovery_method && asset.discovery_method.toUpperCase().includes('SNIFFER')) ? `<span style="font-size:10px; padding:1px 5px; border-radius:4px; background:rgba(191,90,242,0.18); color:#bf5af2; border:1px solid rgba(191,90,242,0.4); margin-left:3px;">&#129416; Sniffer</span>` : ''}
                             </div>
                         ` : ''}
                         ${(function() {
@@ -11241,7 +11330,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                                 return hasCtAnom ? `
                                     <div style="margin-top: 3px;">
                                         <span style="display:inline-flex; align-items:center; gap:4px; font-size:10px; padding:1px 6px; border-radius:4px; background:rgba(255,59,48,0.22); color:#ff453a; border:1px solid rgba(255,59,48,0.5); font-weight:700;">
-                                            &#9888; HNDL CT Sinyali (Yetkisiz CA)
+                                            &#9888; HNDL CT Signal (Unauthorized CA)
                                         </span>
                                     </div>
                                 ` : '';
@@ -11251,28 +11340,28 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         })()}
                     </td>
                     <td>
-                        <strong style="color: var(--accent-cyan); font-size: 12.5px;">${escapeHtml(asset.predicted_service || 'Tanımlanmamış')}</strong>
+                        <strong style="color: var(--accent-cyan); font-size: 12.5px;">${escapeHtml(asset.predicted_service || 'Unidentified')}</strong>
                         <div>
                             <span class="dpi-badge ${asset.verified ? 'dpi-ok' : 'dpi-fail'}">
-                                ${asset.verified ? '&#10003; DPI İmzası Doğrulandı' : '&#9888; DPI Doğrulanamadı / Belirsiz'}
+                                ${asset.verified ? '&#10003; DPI Signature Verified' : '&#9888; DPI Unverified / Uncertain'}
                             </span>
                         </div>
                     </td>
                     <td>
-                        <span class="badge-sev ${sevClass}">${escapeHtml(asset.severity_label || asset.severity || 'ORTA')}</span>
+                        <span class="badge-sev ${sevClass}">${escapeHtml(asset.severity_label || asset.severity || 'MEDIUM')}</span>
                     </td>
                     <td>
-                        <span class="badge-conf ${confClass}">&#9679; ${escapeHtml(asset.confidence_label || ('%' + confPct))}</span>
+                        <span class="badge-conf ${confClass}">&#9679; ${escapeHtml(asset.confidence_label || (confPct + '%'))}</span>
                     </td>
                     <td>
                         <span style="font-size: 12.5px; color: #fff;">${escapeHtml(asset.tls_version)}</span>
-                        <div style="font-family: monospace; font-size: 11px; color: var(--text-muted);">${escapeHtml(asset.cipher_name || 'Yok')}</div>
-                        ${asset.fallback_detected ? `<span style="color:var(--warning); font-size:10px; display:block;">&#9888; Fallback ${escapeHtml(asset.fallback_version || 'TLS 1.2')}${asset.fallback_scsv === false ? ' <b style="color:#ff453a;">(SCSV Yok)</b>' : ''}</span>` : ''}
+                        <div style="font-family: monospace; font-size: 11px; color: var(--text-muted);">${escapeHtml(asset.cipher_name || 'None')}</div>
+                        ${asset.fallback_detected ? `<span style="color:var(--warning); font-size:10px; display:block;">&#9888; Fallback ${escapeHtml(asset.fallback_version || 'TLS 1.2')}${asset.fallback_scsv === false ? ' <b style="color:#ff453a;">(No SCSV)</b>' : ''}</span>` : ''}
                     </td>
                     <td><span class="score-badge ${scoreClass}">${asset.risk_score} / 100</span></td>
                     <td><span class="status-pill ${pillClass}">${escapeHtml(asset.classification_label)}</span></td>
                     <td>
-                        <button class="btn-preset" onclick="openDetail('${escapeHtml(asset.id)}')">İncele &#10140;</button>
+                        <button class="btn-preset" onclick="openDetail('${escapeHtml(asset.id)}')">Inspect &#10140;</button>
                     </td>
                 `;
                 tbody.appendChild(tr);
@@ -11294,13 +11383,13 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 });
                 const result = await res.json();
                 if (result.error) {
-                    showNotice('Tarama Bildirimi', result.error, '<span style="font-size:38px; color:#ff9500;">&#9888;</span>');
+                    showNotice('Scan Notification', result.error, '<span style="font-size:38px; color:#ff9500;">&#9888;</span>');
                 } else {
                     await fetchInventory();
-                    showNotice('Bilgi', `${targetStr} taraması başarıyla tamamlandı ve envantere eklendi.`);
+                    showNotice('Info', `Scan of ${targetStr} completed successfully and added to inventory.`);
                 }
             } catch (err) {
-                showNotice('Hata', 'Sunucuyla iletişim kurulamadı: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                showNotice('Error', 'Could not communicate with server: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
             } finally {
                 loading.style.display = 'none';
                 scanBtn.disabled = false;
@@ -11322,16 +11411,16 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         async function clearInventory() {
-            showConfirm('Bulguları Temizle', 'Taranan tüm bulgular ve varlık envanteri silinecektir. Emin misiniz?', async () => {
+            showConfirm('Clear Findings', 'All scanned findings and asset inventory will be deleted. Are you sure?', async () => {
                 await apiFetch('/api/clear', { method: 'POST' });
                 clearInventorySearch();
                 await fetchInventory();
-                showToast('Tüm bulgular temizlendi.', 'warning');
+                showToast('All findings cleared.', 'warning');
             });
         }
 
         /* ---------------------------------------------------- */
-        /* Tarama Görevleri Fonksiyonları & Canlı Polling       */
+        /* Scan Tasks Functions & Live Polling                  */
         /* ---------------------------------------------------- */
         let tasksPollTimer = null;
 
@@ -11352,7 +11441,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         renderTaskInfoModal(activeInfoTaskId);
                     }
                 } catch (e) {
-                    console.error('Görev polling hatası:', e);
+                    console.error('Task polling error:', e);
                 }
             }, 1800);
         }
@@ -11400,7 +11489,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 currentTasks = await res.json();
                 renderTasksTable();
             } catch (err) {
-                console.error('Görevler yüklenemedi:', err);
+                console.error('Failed to load tasks:', err);
             }
         }
 
@@ -11419,7 +11508,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 daemonGroup.style.display = isSniff ? 'block' : 'none';
             }
             if (submitBtnText) {
-                submitBtnText.innerHTML = isSniff ? '&#129416; Dinleme Görevini Ekle' : '&#10133; Görevi Planla';
+                submitBtnText.innerHTML = isSniff ? '&#129416; Add Sniffing Task' : '&#10133; Schedule Task';
             }
         }
 
@@ -11441,7 +11530,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <td colspan="8">
                             <div class="empty-state">
                                 <div class="empty-state-icon">&#128339;</div>
-                                <p>Henüz planlanmış bir ağ tarama görevi bulunmuyor.</p>
+                                <p>No network scan tasks have been scheduled yet.</p>
                             </div>
                         </td>
                     </tr>
@@ -11458,47 +11547,47 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 const isPassive = !!task.passive_sniffing;
 
                 let pillStyle = 'pill-waiting';
-                let statusBadgeText = 'Hazır';
+                let statusBadgeText = 'Ready';
 
                 if (isPassive) {
                     if (isRunning) {
                         pillStyle = 'pill-transitional';
-                        statusBadgeText = '<span class="pulse-dot"></span> Dinliyor (Açık)';
+                        statusBadgeText = '<span class="pulse-dot"></span> Listening (On)';
                     } else if (isPaused) {
                         pillStyle = 'pill-legacy';
-                        statusBadgeText = '&#9208; Duraklatıldı (Kapalı)';
+                        statusBadgeText = '&#9208; Paused (Off)';
                     } else if (isStopped) {
                         pillStyle = 'pill-stopped';
-                        statusBadgeText = '&#9632; Durduruldu (Kapalı)';
+                        statusBadgeText = '&#9632; Stopped (Off)';
                     } else {
                         pillStyle = 'pill-waiting';
-                        statusBadgeText = '○ Kapalı';
+                        statusBadgeText = '○ Off';
                     }
                 } else {
                     if (isRunning) {
                         pillStyle = 'pill-transitional';
-                        statusBadgeText = '<span class="pulse-dot"></span> Taranıyor...';
+                        statusBadgeText = '<span class="pulse-dot"></span> Scanning...';
                     } else if (isPaused) {
                         pillStyle = 'pill-legacy';
-                        statusBadgeText = '&#9208; Duraklatıldı';
+                        statusBadgeText = '&#9208; Paused';
                     } else if (task.status === 'STOPPED') {
                         pillStyle = 'pill-stopped';
-                        statusBadgeText = '&#9632; Durduruldu';
+                        statusBadgeText = '&#9632; Stopped';
                     } else if (isCompleted) {
                         pillStyle = 'pill-compliant';
-                        statusBadgeText = '&#10004; Tamamlandı';
+                        statusBadgeText = '&#10004; Completed';
                     } else if (task.status === 'ACTIVE') {
                         if (task.interval_minutes === -1) {
                             pillStyle = 'pill-waiting';
-                            statusBadgeText = 'Hazır';
+                            statusBadgeText = 'Ready';
                         } else {
                             pillStyle = 'pill-compliant';
-                            statusBadgeText = 'Planlandı';
+                            statusBadgeText = 'Scheduled';
                         }
                     }
                 }
 
-                // Canlı İlerleme Çubuğu (Yalnızca Çalışırken veya Duraklatıldığında)
+                // Live Progress Bar (Only While Running or Paused)
                 const pct = (task.progress && typeof task.progress.percent === 'number') ? task.progress.percent : 0;
                 let liveProgressBar = '';
                 if (isPassive) {
@@ -11507,8 +11596,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         liveProgressBar = `
                             <div style="margin-top: 5px; width: 100%; max-width: 140px;">
                                 <div style="display: flex; justify-content: space-between; font-size: 10px; color: #bf5af2; font-weight: 600; margin-bottom: 2px;">
-                                    <span>Canlı Dinleme</span>
-                                    <span>${pkts} paket</span>
+                                    <span>Live Sniffing</span>
+                                    <span>${pkts} packets</span>
                                 </div>
                                 <div style="width: 100%; background: rgba(191,90,242,0.15); border-radius: 4px; height: 5px; overflow: hidden;">
                                     <div style="width: 100%; background: linear-gradient(90deg, #bf5af2, #00e5ff); height: 100%;"></div>
@@ -11520,8 +11609,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     liveProgressBar = `
                         <div style="margin-top: 5px; width: 100%; max-width: 140px;">
                             <div style="display: flex; justify-content: space-between; font-size: 10px; color: ${isPaused ? '#ff9f0a' : 'var(--accent-cyan)'}; font-weight: 600; margin-bottom: 2px;">
-                                <span>${isPaused ? 'Donduruldu' : 'İlerleme'}</span>
-                                <span>%${pct}</span>
+                                <span>${isPaused ? 'Paused' : 'Progress'}</span>
+                                <span>${pct}%</span>
                             </div>
                             <div style="width: 100%; background: rgba(255,255,255,0.12); border-radius: 4px; height: 5px; overflow: hidden;">
                                 <div style="width: ${pct}%; background: ${isPaused ? '#ff9f0a' : 'var(--accent-cyan)'}; height: 100%; transition: width 0.3s ease;"></div>
@@ -11530,53 +11619,53 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     `;
                 }
 
-                // Zamanlama & Başlangıç Saati Formatı
-                const startTimeStr = task.start_time ? ` (Saat ${task.start_time})` : '';
+                // Schedule & Start Time Format
+                const startTimeStr = task.start_time ? ` (At ${task.start_time})` : '';
                 const scheduleDisplay = isPassive
-                    ? `<span style="color:#bf5af2; font-weight:600;">&#129416; Sürekli Dinleme (Açık/Kapalı)</span>`
+                    ? `<span style="color:#bf5af2; font-weight:600;">&#129416; Continuous Sniffing (On/Off)</span>`
                     : `${escapeHtml(task.interval_label)}${task.interval_minutes >= 60 ? startTimeStr : ''}`;
 
-                // Sonraki Çalışma / Servis Durumu
+                // Next Run / Service Status
                 let nextRunDisplay = escapeHtml(task.next_run || '-');
                 if (isPassive) {
                     if (isRunning) {
-                        nextRunDisplay = `<span style="display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:12px; font-size:11px; font-weight:600; background:rgba(48,209,88,0.15); color:#30d158; border:1px solid rgba(48,209,88,0.35);"><span class="pulse-dot" style="background:#30d158;"></span> Canlı Dinlemede (Açık)</span>`;
+                        nextRunDisplay = `<span style="display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:12px; font-size:11px; font-weight:600; background:rgba(48,209,88,0.15); color:#30d158; border:1px solid rgba(48,209,88,0.35);"><span class="pulse-dot" style="background:#30d158;"></span> Live Sniffing (On)</span>`;
                     } else if (isPaused) {
-                        nextRunDisplay = `<span style="display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:12px; font-size:11px; font-weight:600; background:rgba(255,149,0,0.15); color:#ff9f0a; border:1px solid rgba(255,149,0,0.35);">&#9208; Duraklatıldı (Kapalı)</span>`;
+                        nextRunDisplay = `<span style="display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:12px; font-size:11px; font-weight:600; background:rgba(255,149,0,0.15); color:#ff9f0a; border:1px solid rgba(255,149,0,0.35);">&#9208; Paused (Off)</span>`;
                     } else {
-                        nextRunDisplay = `<span style="display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:12px; font-size:11px; font-weight:600; background:rgba(255,69,58,0.12); color:#ff453a; border:1px solid rgba(255,69,58,0.3);">○ Devre Dışı (Kapalı)</span>`;
+                        nextRunDisplay = `<span style="display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:12px; font-size:11px; font-weight:600; background:rgba(255,69,58,0.12); color:#ff453a; border:1px solid rgba(255,69,58,0.3);">○ Disabled (Off)</span>`;
                     }
                 }
 
-                // Buton Durumları:
-                // Çalıştır (▶)
+                // Button States:
+                // Run (▶)
                 const runTitle = isPassive
-                    ? (isRunning ? 'Dinleme devam ediyor...' : (isPaused ? 'Dinlemeyi Devam Ettir (Aç)' : 'Dinlemeyi Başlat (Aç)'))
-                    : (isRunning ? 'Tarama devam ediyor...' : (isPaused ? 'Taramaya Devam Et' : 'Şimdi Çalıştır'));
+                    ? (isRunning ? 'Sniffing in progress...' : (isPaused ? 'Resume Sniffing (On)' : 'Start Sniffing (On)'))
+                    : (isRunning ? 'Scan in progress...' : (isPaused ? 'Resume Scan' : 'Run Now'));
                 const runDisabled = isRunning ? 'disabled' : '';
                 const runClass = `btn-task-action btn-run ${isRunning ? 'btn-disabled is-running' : ''}`;
 
-                // Duraklat (⏸)
+                // Pause (⏸)
                 const pauseDisabled = (!isRunning) ? 'disabled' : '';
                 const pauseClass = `btn-task-action btn-pause ${(!isRunning) ? 'btn-disabled' : ''}`;
                 const pauseTitle = isPassive
-                    ? (isRunning ? 'Dinlemeyi Geçici Duraklat (Kapat)' : 'Dinleme aktif değil')
-                    : (isRunning ? 'Görevi Duraklat' : (isPaused ? 'Görev zaten duraklatıldı' : 'Görev şu an çalışmıyor'));
+                    ? (isRunning ? 'Temporarily Pause Sniffing (Off)' : 'Sniffing is not active')
+                    : (isRunning ? 'Pause Task' : (isPaused ? 'Task is already paused' : 'Task is not currently running'));
 
-                // Durdur (■)
+                // Stop (■)
                 const canStop = isRunning || isPaused;
                 const stopDisabled = (!canStop) ? 'disabled' : '';
                 const stopClass = `btn-task-action btn-stop ${(!canStop) ? 'btn-disabled' : ''}`;
                 const stopTitle = isPassive
-                    ? (canStop ? 'Dinlemeyi Tamamen Kapat (Durdur)' : 'Dinleme çalışmıyor')
-                    : (canStop ? 'Taramayı Tamamen Durdur (İptal Et)' : 'Görev çalışmıyor');
+                    ? (canStop ? 'Completely Turn Off Sniffing (Stop)' : 'Sniffing is not running')
+                    : (canStop ? 'Completely Stop Scan (Cancel)' : 'Task is not running');
 
                 const tr = document.createElement('tr');
                 tr.innerHTML = `
                     <td><strong style="color:#fff;">${escapeHtml(task.name)}</strong></td>
                     <td>
                         <code>${escapeHtml(task.cidr)}</code>
-                        ${task.passive_sniffing ? '<div style="margin-top:2px;"><span style="font-size:10px; padding:1px 6px; border-radius:4px; background:rgba(191,90,242,0.18); color:#bf5af2; border:1px solid rgba(191,90,242,0.4);">&#129416; Pasif Dinleme (Açık/Kapalı)</span></div>' : ''}
+                        ${task.passive_sniffing ? '<div style="margin-top:2px;"><span style="font-size:10px; padding:1px 6px; border-radius:4px; background:rgba(191,90,242,0.18); color:#bf5af2; border:1px solid rgba(191,90,242,0.4);">&#129416; Passive Sniffing (On/Off)</span></div>' : ''}
                     </td>
                     <td><span>${escapeHtml(task.ports)}</span></td>
                     <td><span style="color:var(--accent-cyan); font-weight:500;">${scheduleDisplay}</span></td>
@@ -11589,18 +11678,18 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     </td>
                     <td>
                         <div style="display: flex; gap: 6px; align-items: center;">
-                            <!-- Çalıştır / Devam Et Butonu -->
+                            <!-- Run / Resume Button -->
                             <button class="${runClass}" onclick="runTaskNow('${escapeHtml(task.id)}')" title="${runTitle}" ${runDisabled}>&#9654;</button>
-                            <!-- Duraklat Butonu: Sadece çalışırken duraklatır -->
+                            <!-- Pause Button: Only pauses while running -->
                             <button class="${pauseClass}" onclick="pauseTask('${escapeHtml(task.id)}')" title="${pauseTitle}" ${pauseDisabled}>&#9208;</button>
-                            <!-- Durdur Butonu: Kare şeklinde stop ikonu, görevi tamamen durdurur -->
+                            <!-- Stop Button: Square stop icon, completely stops the task -->
                             <button class="${stopClass}" onclick="stopTask('${escapeHtml(task.id)}')" title="${stopTitle}" ${stopDisabled}>&#9632;</button>
-                            <!-- Düzenle Butonu -->
-                            <button class="btn-task-action btn-edit" onclick="openEditTaskModal('${escapeHtml(task.id)}')" title="Görevi Düzenle">&#9998;</button>
-                            <!-- Sil Butonu -->
-                            <button class="btn-task-action btn-delete" onclick="deleteTask('${escapeHtml(task.id)}')" title="Görevi Sil">&#128465;</button>
-                            <!-- Info Butonu: Canlı Tarama Durumu ve Yüzdesi -->
-                            <button class="btn-task-action btn-info" onclick="openTaskInfoModal('${escapeHtml(task.id)}')" title="Tarama Durumu & Detayları">&#8505;</button>
+                            <!-- Edit Button -->
+                            <button class="btn-task-action btn-edit" onclick="openEditTaskModal('${escapeHtml(task.id)}')" title="Edit Task">&#9998;</button>
+                            <!-- Delete Button -->
+                            <button class="btn-task-action btn-delete" onclick="deleteTask('${escapeHtml(task.id)}')" title="Delete Task">&#128465;</button>
+                            <!-- Info Button: Live Scan Status and Percentage -->
+                            <button class="btn-task-action btn-info" onclick="openTaskInfoModal('${escapeHtml(task.id)}')" title="Scan Status & Details">&#8505;</button>
                         </div>
                     </td>
                 `;
@@ -11635,9 +11724,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 document.getElementById('taskName').value = '';
                 document.getElementById('taskCidr').value = '';
                 await fetchTasks();
-                showToast(passiveSniffing ? 'Pasif dinleme görevi oluşturuldu (Açık/Kapalı mod).' : 'Tarama görevi başarıyla kaydedildi.', 'success');
+                showToast(passiveSniffing ? 'Passive sniffing task created (On/Off mode).' : 'Scan task saved successfully.', 'success');
             } catch (err) {
-                showNotice('Hata', 'Görev oluşturulamadı: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                showNotice('Error', 'Failed to create task: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
             }
         }
 
@@ -11645,24 +11734,24 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const task = currentTasks.find(t => t.id === id);
             if (!task) return;
             if (task.status === 'RUNNING') {
-                showToast(task.passive_sniffing ? 'Dinleme servisi zaten çalışıyor.' : 'Görev şu anda zaten çalışıyor.', 'warning');
+                showToast(task.passive_sniffing ? 'Sniffing service is already running.' : 'Task is already running.', 'warning');
                 return;
             }
 
             const wasPaused = (task.status === 'PAUSED');
 
-            // ANINDA YEREL GÖRSEL GÜNCELLEME (Zero latency)
+            // INSTANT LOCAL VISUAL UPDATE (Zero latency)
             task.status = 'RUNNING';
             if (!task.progress) task.progress = {};
             task.progress.is_running = true;
             task.progress.is_paused = false;
             if (task.passive_sniffing) {
-                task.status_msg = wasPaused ? '● Dinlemeye devam ediliyor (Açık)...' : '● Canlı Dinlemede (Açık) - Başlatılıyor...';
+                task.status_msg = wasPaused ? '● Resuming sniffing (On)...' : '● Live Sniffing (On) - Starting...';
                 task.progress.percent = 100;
             } else if (wasPaused) {
-                task.status_msg = `Taramaya devam ediliyor... (%${task.progress.percent || 0})`;
+                task.status_msg = `Resuming scan... (${task.progress.percent || 0}%)`;
             } else {
-                task.status_msg = 'Taranıyor (Başlatılıyor...)';
+                task.status_msg = 'Scanning (Starting...)';
                 task.progress.percent = 0;
             }
             renderTasksTable();
@@ -11677,15 +11766,15 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 await fetchTasks();
 
                 if (data && data.status === 'already_running') {
-                    showToast(task.passive_sniffing ? 'Dinleme servisi zaten aktif.' : 'Görev şu anda zaten çalışıyor.', 'warning');
+                    showToast(task.passive_sniffing ? 'Sniffing service is already active.' : 'Task is already running.', 'warning');
                 } else if (wasPaused || (data && data.is_resumed)) {
-                    showToast(task.passive_sniffing ? 'Pasif dinleme servisi yeniden açıldı (Açık).' : 'Duraklatılmış görev kaldığı yerden devam ettirildi.', 'info');
+                    showToast(task.passive_sniffing ? 'Passive sniffing service re-enabled (On).' : 'Paused task resumed from where it left off.', 'info');
                 } else {
-                    showToast(task.passive_sniffing ? 'Pasif dinleme servisi canlı olarak açıldı (Açık).' : 'Görev taraması arka planda başlatıldı.', 'success');
+                    showToast(task.passive_sniffing ? 'Passive sniffing service started live (On).' : 'Task scan started in the background.', 'success');
                 }
             } catch (err) {
                 await fetchTasks();
-                showNotice('Hata', 'Çalıştırma hatası: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                showNotice('Error', 'Execution error: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
             }
         }
 
@@ -11693,20 +11782,20 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const task = currentTasks.find(t => t.id === id);
             if (!task) return;
             if (task.status === 'PAUSED') {
-                showToast(task.passive_sniffing ? 'Dinleme zaten duraklatılmış durumda.' : 'Görev zaten duraklatılmış durumda.', 'warning');
+                showToast(task.passive_sniffing ? 'Sniffing is already paused.' : 'Task is already paused.', 'warning');
                 return;
             }
             if (task.status !== 'RUNNING') {
-                showToast(task.passive_sniffing ? 'Yalnızca aktif dinleme servisi duraklatılabilir.' : 'Yalnızca çalışan bir görev duraklatılabilir.', 'warning');
+                showToast(task.passive_sniffing ? 'Only an active sniffing service can be paused.' : 'Only a running task can be paused.', 'warning');
                 return;
             }
 
-            // ANINDA YEREL GÖRSEL GÜNCELLEME
+            // INSTANT LOCAL VISUAL UPDATE
             task.status = 'PAUSED';
             if (!task.progress) task.progress = {};
             task.progress.is_running = false;
             task.progress.is_paused = true;
-            task.status_msg = task.passive_sniffing ? '⏸ Dinleme Duraklatıldı (Kapalı)' : `Duraklatılıyor... (%${task.progress.percent || 0})`;
+            task.status_msg = task.passive_sniffing ? '⏸ Sniffing Paused (Off)' : `Pausing... (${task.progress.percent || 0}%)`;
             renderTasksTable();
 
             try {
@@ -11717,10 +11806,10 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 });
                 const data = await res.json();
                 await fetchTasks();
-                showToast(task.passive_sniffing ? 'Pasif dinleme duraklatıldı (Kapalı).' : 'Görev duraklatıldı. Kaldığı yerden devam ettirmek için yeşil "▶" butonuna basabilirsiniz.', 'warning');
+                showToast(task.passive_sniffing ? 'Passive sniffing paused (Off).' : 'Task paused. Press the green "▶" button to resume from where it left off.', 'warning');
             } catch (err) {
                 await fetchTasks();
-                showNotice('Hata', 'Duraklatma hatası: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                showNotice('Error', 'Pause error: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
             }
         }
 
@@ -11728,11 +11817,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const task = currentTasks.find(t => t.id === id);
             if (!task) return;
             if (task.status !== 'RUNNING' && task.status !== 'PAUSED') {
-                showToast(task.passive_sniffing ? 'Dinleme servisi şu anda aktif değil.' : 'Yalnızca çalışan veya duraklatılmış bir görev durdurulabilir.', 'warning');
+                showToast(task.passive_sniffing ? 'Sniffing service is not currently active.' : 'Only a running or paused task can be stopped.', 'warning');
                 return;
             }
 
-            // ANINDA YEREL GÖRSEL GÜNCELLEME
+            // INSTANT LOCAL VISUAL UPDATE
             task.status = 'STOPPED';
             if (!task.progress) task.progress = {};
             task.progress.is_running = false;
@@ -11740,7 +11829,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             task.progress.pending_targets = [];
             task.progress.current_host = '-';
             task.progress.current_port = '-';
-            task.status_msg = task.passive_sniffing ? '○ Dinleme Kapatıldı (Durduruldu)' : 'Tarama tamamen durduruldu';
+            task.status_msg = task.passive_sniffing ? '○ Sniffing Turned Off (Stopped)' : 'Scan completely stopped';
             renderTasksTable();
 
             try {
@@ -11751,27 +11840,27 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 });
                 const data = await res.json();
                 await fetchTasks();
-                showToast(task.passive_sniffing ? 'Pasif dinleme servisi kapatıldı.' : 'Görev taraması tamamen durduruldu (İptal edildi).', 'warning');
+                showToast(task.passive_sniffing ? 'Passive sniffing service turned off.' : 'Task scan completely stopped (Cancelled).', 'warning');
             } catch (err) {
                 await fetchTasks();
-                showNotice('Hata', 'Durdurma hatası: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                showNotice('Error', 'Stop error: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
             }
         }
 
         function deleteTask(id) {
-            showConfirm('Görevi Sil', 'Bu tarama görevini silmek istediğinize emin misiniz?', async () => {
+            showConfirm('Delete Task', 'Are you sure you want to delete this scan task?', async () => {
                 await apiFetch('/api/tasks/delete', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ id })
                 });
                 await fetchTasks();
-                showNotice('Bilgi', 'Tarama görevi silindi.');
+                showNotice('Info', 'Scan task deleted.');
             });
         }
 
         /* ---------------------------------------------------- */
-        /* Görev Düzenleme Modalı (Edit Task)                   */
+        /* Edit Task Modal                                      */
         /* ---------------------------------------------------- */
         function openEditTaskModal(id) {
             const task = currentTasks.find(t => t.id === id);
@@ -11834,21 +11923,21 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 await res.json();
                 closeEditTaskModalDirect();
                 await fetchTasks();
-                showNotice('Bilgi', 'Tarama görevi başarıyla güncellendi.');
+                showNotice('Info', 'Scan task updated successfully.');
             } catch (err) {
-                showNotice('Hata', 'Güncelleme hatası: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                showNotice('Error', 'Update error: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
             }
         }
 
         /* ---------------------------------------------------- */
-        /* Görev Durumu & Canlı İlerleme Modalı (Task Info)     */
+        /* Task Status & Live Progress Modal (Task Info)        */
         /* ---------------------------------------------------- */
         function openTaskInfoModal(id) {
             activeInfoTaskId = id;
             updateTaskInfoModalContent();
             document.getElementById('taskInfoModal').classList.add('active');
 
-            // Eğer görev çalışıyorsa canlı ilerleme polling başlat
+            // Start live progress polling if task is running
             if (taskInfoPollTimer) clearInterval(taskInfoPollTimer);
             taskInfoPollTimer = setInterval(async () => {
                 if (!document.getElementById('taskInfoModal').classList.contains('active')) {
@@ -11885,32 +11974,32 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const isPassive = !!task.passive_sniffing;
 
             document.getElementById('tiName').innerText = isPassive
-                ? `${task.name} - Pasif Paket Dinleme (Wireshark Modu)`
-                : `${task.name} - Canlı İlerleme`;
-            document.getElementById('tiSub').innerText = `Görev ID: ${task.id} | Hedef Blok: ${task.cidr}`;
+                ? `${task.name} - Passive Packet Sniffing (Wireshark Mode)`
+                : `${task.name} - Live Progress`;
+            document.getElementById('tiSub').innerText = `Task ID: ${task.id} | Target Block: ${task.cidr}`;
 
-            // Durum Başlık Kutusu
+            // Status Header Box
             const statusBox = document.getElementById('tiStatusBox');
             if (isPassive) {
                 if (isRunning) {
                     statusBox.innerHTML = `
                         <div class="alert-verified-box" style="background: rgba(191, 90, 242, 0.15); border-color: rgba(191, 90, 242, 0.4); color: #e49bff;">
-                            <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#129416; CANLI PASİF DİNLEME AKTİF (AÇIK)</strong>
-                            Ağ arayüzündeki TLS/DTLS trafiği gerçek zamanlı yakalanıyor ve Ağ Topolojisi segmentleriyle eşleştiriliyor.
+                            <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#129416; LIVE PASSIVE SNIFFING ACTIVE (ON)</strong>
+                            TLS/DTLS traffic on the network interface is being captured in real time and matched against Network Topology segments.
                         </div>
                     `;
                 } else if (isPaused) {
                     statusBox.innerHTML = `
                         <div class="alert-analyst-box" style="background: rgba(255, 149, 0, 0.15); border-color: rgba(255, 149, 0, 0.4); color: #ffb340;">
-                            <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#9208; DİNLEME DURAKLATILDI (KAPALI)</strong>
-                            Paket dinleme geçici olarak durduruldu. Yeniden açmak için yeşil "▶" butonuna basabilirsiniz.
+                            <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#9208; SNIFFING PAUSED (OFF)</strong>
+                            Packet sniffing has been temporarily paused. Press the green "▶" button to re-enable it.
                         </div>
                     `;
                 } else {
                     statusBox.innerHTML = `
                         <div class="alert-analyst-box" style="background: rgba(255, 69, 58, 0.15); border-color: rgba(255, 69, 58, 0.45); color: #ff6b64;">
-                            <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#9632; DİNLEME SERVİSİ DEVRE DIŞI (KAPALI)</strong>
-                            Pasif dinleme servisi kapalıdır. Dinlemeyi başlatmak için yeşil "▶" butonuna basabilirsiniz.
+                            <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#9632; SNIFFING SERVICE DISABLED (OFF)</strong>
+                            The passive sniffing service is turned off. Press the green "▶" button to start sniffing.
                         </div>
                     `;
                 }
@@ -11918,74 +12007,74 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 if (isPaused) {
                     statusBox.innerHTML = `
                         <div class="alert-analyst-box" style="background: rgba(255, 149, 0, 0.15); border-color: rgba(255, 149, 0, 0.4); color: #ffb340;">
-                            <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#9208; GÖREV DURAKLATILDI</strong>
-                            Tarama donduruldu. Kaldığı yerden devam ettirmek için yeşil "▶" (Taramaya Devam Et) butonuna basabilirsiniz.
+                            <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#9208; TASK PAUSED</strong>
+                            Scan is paused. Press the green "▶" (Resume Scan) button to continue from where it left off.
                         </div>
                     `;
                 } else if (isRunning) {
                     statusBox.innerHTML = `
                         <div class="alert-verified-box" style="background: rgba(0, 229, 255, 0.12); border-color: rgba(0, 229, 255, 0.35); color: #70efff;">
-                            <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#9654; TARAMA DEVAM EDİYOR (Canlı Soket)</strong>
-                            Ağ paketleri taranıyor ve kriptografik derin analiz yürütülüyor.
+                            <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#9654; SCAN IN PROGRESS (Live Socket)</strong>
+                            Scanning network packets and running deep cryptographic analysis.
                         </div>
                     `;
                 } else if (isStopped) {
                     statusBox.innerHTML = `
                         <div class="alert-analyst-box" style="background: rgba(255, 69, 58, 0.15); border-color: rgba(255, 69, 58, 0.45); color: #ff6b64;">
-                            <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#9632; GÖREV TAMAMEN DURDURULDU</strong>
-                            Tarama kullanıcı tarafından tamamen durduruldu. Görevi baştan başlatmak için yeşil "▶" (Şimdi Çalıştır) butonuna basabilirsiniz.
+                            <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#9632; TASK COMPLETELY STOPPED</strong>
+                            The scan was completely stopped by the user. Press the green "▶" (Run Now) button to restart the task from the beginning.
                         </div>
                     `;
                 } else if (isCompleted) {
                     statusBox.innerHTML = `
                         <div class="alert-verified-box">
-                            <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#10004; GÖREV TAMAMLANDI</strong>
-                            Belirtilen tüm IP ve port hedefleri başarıyla analiz edilip envantere kaydedildi.
+                            <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#10004; TASK COMPLETED</strong>
+                            All specified IP and port targets have been analyzed and saved to the inventory.
                         </div>
                     `;
                 } else {
                     statusBox.innerHTML = `
                         <div class="alert-verified-box" style="background: rgba(255, 255, 255, 0.04); border-color: var(--border); color: var(--text-secondary);">
-                            <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#128339; GÖREV BEKLEMEDE / ZAMANLANDI</strong>
-                            ${escapeHtml(task.interval_label)} planına göre sonraki çalışma zamanını bekliyor.
+                            <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#128339; TASK WAITING / SCHEDULED</strong>
+                            Waiting for the next run according to the ${escapeHtml(task.interval_label)} schedule.
                         </div>
                     `;
                 }
             }
 
-            // İlerleme Yüzdesi ve Çubuğu
+            // Progress Percentage and Bar
             const progressBar = document.getElementById('tiProgressBar');
             if (isPassive) {
-                document.getElementById('tiProgressLabel').innerText = 'Dinleme Durumu';
-                document.getElementById('tiProgressPct').innerText = isRunning ? '● AÇIK (AKTİF)' : (isPaused ? '⏸ DURAKLATILDI' : '○ KAPALI');
+                document.getElementById('tiProgressLabel').innerText = 'Sniffing Status';
+                document.getElementById('tiProgressPct').innerText = isRunning ? '● ON (ACTIVE)' : (isPaused ? '⏸ PAUSED' : '○ OFF');
                 document.getElementById('tiProgressPct').style.color = isRunning ? '#30d158' : (isPaused ? '#ff9f0a' : '#ff453a');
                 progressBar.style.width = isRunning ? '100%' : '0%';
                 progressBar.className = 'task-progress-fill' + (isRunning ? ' active' : (isPaused ? ' paused' : ' stopped'));
-                document.getElementById('tiTargetsCount').innerText = isRunning ? 'Canlı Dinleme (Promiscuous Mod)' : 'Servis Kapalı';
-                document.getElementById('tiOpenFound').innerText = `${prog.open_found || task.last_results_count || 0} paket yakalandı`;
-                document.getElementById('tiCurrentTarget').innerText = isRunning ? 'Ağ Arayüzü (Promiscuous Dinleme)' : '-';
-                document.getElementById('tiPausedStage').innerText = isPaused ? 'Dinleme Duraklatıldı (Kapalı)' : '-';
-                document.getElementById('tiSchedule').innerText = 'Sürekli Dinleme (Açık / Kapalı Servis)';
-                document.getElementById('tiNextRun').innerText = isRunning ? 'Canlı Dinlemede (Açık)' : 'Devre Dışı (Kapalı)';
+                document.getElementById('tiTargetsCount').innerText = isRunning ? 'Live Sniffing (Promiscuous Mode)' : 'Service Off';
+                document.getElementById('tiOpenFound').innerText = `${prog.open_found || task.last_results_count || 0} packets captured`;
+                document.getElementById('tiCurrentTarget').innerText = isRunning ? 'Network Interface (Promiscuous Sniffing)' : '-';
+                document.getElementById('tiPausedStage').innerText = isPaused ? 'Sniffing Paused (Off)' : '-';
+                document.getElementById('tiSchedule').innerText = 'Continuous Sniffing (On / Off Service)';
+                document.getElementById('tiNextRun').innerText = isRunning ? 'Live Sniffing (On)' : 'Disabled (Off)';
             } else {
-                document.getElementById('tiProgressLabel').innerText = 'Tarama İlerlemesi';
+                document.getElementById('tiProgressLabel').innerText = 'Scan Progress';
                 const pct = prog.percent !== undefined ? prog.percent : (isCompleted ? 100 : 0);
-                document.getElementById('tiProgressPct').innerText = `%${pct}`;
+                document.getElementById('tiProgressPct').innerText = `${pct}%`;
                 document.getElementById('tiProgressPct').style.color = 'var(--accent-cyan)';
                 progressBar.style.width = `${pct}%`;
                 progressBar.className = 'task-progress-fill' + (isPaused ? ' paused' : (isStopped ? ' stopped' : (isCompleted ? ' completed' : '')));
 
                 const curIdx = prog.current_index || 0;
                 const totTargets = prog.total_targets || 0;
-                document.getElementById('tiTargetsCount').innerText = `${curIdx} / ${totTargets} hedef tarandı`;
-                document.getElementById('tiOpenFound').innerText = `${prog.open_found || task.last_results_count || 0} açık servis bulundu`;
+                document.getElementById('tiTargetsCount').innerText = `${curIdx} / ${totTargets} targets scanned`;
+                document.getElementById('tiOpenFound').innerText = `${prog.open_found || task.last_results_count || 0} open services found`;
 
                 const curH = prog.current_host;
                 const curP = prog.current_port;
-                document.getElementById('tiCurrentTarget').innerText = (isRunning && curH && curP) ? `${curH}:${curP}` : (isRunning ? 'Hazırlanıyor...' : '-');
-                document.getElementById('tiPausedStage').innerText = isPaused ? (curH && curP ? `${curH}:${curP} (%${pct} tamamlandı)` : 'Duraklatıldı') : '-';
+                document.getElementById('tiCurrentTarget').innerText = (isRunning && curH && curP) ? `${curH}:${curP}` : (isRunning ? 'Preparing...' : '-');
+                document.getElementById('tiPausedStage').innerText = isPaused ? (curH && curP ? `${curH}:${curP} (${pct}% completed)` : 'Paused') : '-';
 
-                const startTimeStr = task.start_time ? ` (Başlangıç Saati: ${task.start_time})` : '';
+                const startTimeStr = task.start_time ? ` (Start Time: ${task.start_time})` : '';
                 document.getElementById('tiSchedule').innerText = `${task.interval_label}${task.interval_minutes >= 60 ? startTimeStr : ''}`;
                 document.getElementById('tiNextRun').innerText = task.next_run || '-';
             }
@@ -11994,12 +12083,12 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             document.getElementById('tiPorts').innerText = task.ports;
             document.getElementById('tiLastRun').innerText = task.last_run || '-';
 
-            // Tespit Edilen Açık Servisler / Yakalanan Paketler Listesi
+            // Detected Open Services / Captured Packets List
             const compList = prog.completed_targets || [];
             document.getElementById('tiCompletedCount').innerText = compList.length;
             const listEl = document.getElementById('tiCompletedList');
             if (compList.length === 0) {
-                listEl.innerHTML = `<span style="color: var(--text-muted);">${isPassive ? 'Henüz yakalanan paket bulunmuyor.' : 'Henüz bir servis tespit edilmedi.'}</span>`;
+                listEl.innerHTML = `<span style="color: var(--text-muted);">${isPassive ? 'No packets captured yet.' : 'No services detected yet.'}</span>`;
             } else {
                 listEl.innerHTML = compList.map(c => `
                     <div style="display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid rgba(255,255,255,0.04);">
@@ -12012,7 +12101,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         /* ---------------------------------------------------- */
-        /* Ağ Topolojisi & Pasif Dinleme Fonksiyonları           */
+        /* Network Topology & Passive Sniffing Functions        */
         /* ---------------------------------------------------- */
         let currentTopology = [];
 
@@ -12023,7 +12112,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 currentTopology = await res.json();
                 renderTopologyTable();
             } catch (e) {
-                console.error('Ağ topolojisi alınamadı:', e);
+                console.error('Failed to fetch network topology:', e);
             }
         }
 
@@ -12047,17 +12136,17 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             });
 
             const cntEl = document.getElementById('topoTotalCount');
-            if (cntEl) cntEl.innerText = `${currentTopology.length} Segment`;
+            if (cntEl) cntEl.innerText = `${currentTopology.length} Segments`;
             const ipEl = document.getElementById('topoTotalIps');
-            if (ipEl) ipEl.innerText = `${totalIps.toLocaleString()} Adres`;
+            if (ipEl) ipEl.innerText = `${totalIps.toLocaleString()} Addresses`;
             const otEl = document.getElementById('topoOtCount');
-            if (otEl) otEl.innerText = `${otCount} Segment`;
+            if (otEl) otEl.innerText = `${otCount} Segments`;
 
             if (currentTopology.length === 0) {
                 tbody.innerHTML = `
                     <tr>
                         <td colspan="6" style="text-align: center; padding: 28px; color: var(--text-muted);">
-                            Tanımlı ağ segmenti bulunmuyor. "Yeni Ağ Segmenti Ekle" butonuyla başlayabilirsiniz.
+                            No network segments defined yet. Click "Add New Network Segment" to get started.
                         </td>
                     </tr>
                 `;
@@ -12085,10 +12174,10 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <td>
                             <code style="color: ${segColor}; font-weight: 600; font-size: 13px;">${escapeHtml(seg.cidr)}</code>
                         </td>
-                        <td style="color: var(--text-secondary); font-size: 12.5px;">${estHosts} Host</td>
+                        <td style="color: var(--text-secondary); font-size: 12.5px;">${estHosts} Hosts</td>
                         <td>
                             <span class="status-pill" style="border-color: ${segColor}; color: ${segColor}; background: rgba(255,255,255,0.03);">
-                                ${escapeHtml(seg.criticality || 'İç Ağ')}
+                                ${escapeHtml(seg.criticality || 'Internal Network')}
                             </span>
                         </td>
                         <td style="font-size: 12.5px; color: var(--text-secondary); max-width: 260px;">
@@ -12096,8 +12185,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         </td>
                         <td>
                             <div style="display: flex; gap: 6px;">
-                                <button class="btn-task-action btn-edit" title="Düzenle" onclick="openEditTopologyModal('${escapeHtml(seg.id)}')">&#9998;</button>
-                                <button class="btn-task-action btn-delete" title="Sil" onclick="deleteTopologySegment('${escapeHtml(seg.id)}')">&#128465;</button>
+                                <button class="btn-task-action btn-edit" title="Edit" onclick="openEditTopologyModal('${escapeHtml(seg.id)}')">&#9998;</button>
+                                <button class="btn-task-action btn-delete" title="Delete" onclick="deleteTopologySegment('${escapeHtml(seg.id)}')">&#128465;</button>
                             </div>
                         </td>
                     </tr>
@@ -12106,11 +12195,12 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         function openCreateTopologyModal() {
-            document.getElementById('topoModalTitle').innerHTML = '<span>&#127760;</span> Yeni Ağ Segmenti Tanımla';
+            document.getElementById('topoModalTitle').innerHTML = '<span>&#127760;</span> Define New Network Segment';
             document.getElementById('topoId').value = '';
             document.getElementById('topoName').value = '';
             document.getElementById('topoCidr').value = '';
-            document.getElementById('topoCriticality').value = 'Kurumsal İç Ağ (LAN)';
+            const topoCritEl = document.getElementById('topoCriticality');
+            if (topoCritEl) topoCritEl.selectedIndex = 0;
             document.getElementById('topoColor').value = '#00e5ff';
             document.getElementById('topoDescription').value = '';
             document.getElementById('topologyModal').classList.add('active');
@@ -12119,11 +12209,15 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         function openEditTopologyModal(id) {
             const seg = currentTopology.find(s => s.id === id);
             if (!seg) return;
-            document.getElementById('topoModalTitle').innerHTML = '<span>&#9998;</span> Ağ Segmentini Düzenle';
+            document.getElementById('topoModalTitle').innerHTML = '<span>&#9998;</span> Edit Network Segment';
             document.getElementById('topoId').value = seg.id;
             document.getElementById('topoName').value = seg.name || '';
             document.getElementById('topoCidr').value = seg.cidr || '';
-            document.getElementById('topoCriticality').value = seg.criticality || 'Kurumsal İç Ağ (LAN)';
+            const topoCritEl = document.getElementById('topoCriticality');
+            if (topoCritEl) {
+                topoCritEl.value = seg.criticality || (topoCritEl.options[0] ? topoCritEl.options[0].value : 'Enterprise Internal Network (LAN)');
+                if (topoCritEl.selectedIndex === -1 && topoCritEl.options.length > 0) topoCritEl.selectedIndex = 0;
+            }
             document.getElementById('topoColor').value = seg.color || '#00e5ff';
             document.getElementById('topoDescription').value = seg.description || '';
             document.getElementById('topologyModal').classList.add('active');
@@ -12155,18 +12249,18 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 const data = await res.json();
                 if (res.ok) {
                     closeTopologyModalDirect();
-                    showNotice('Başarılı', 'Ağ segmenti başarıyla kaydedildi.', '<span style="font-size:38px; color:#4cd964;">&#10004;</span>');
+                    showNotice('Success', 'Network segment saved successfully.', '<span style="font-size:38px; color:#4cd964;">&#10004;</span>');
                     fetchTopology();
                 } else {
-                    showNotice('Hata', data.error || 'Segment kaydedilemedi.');
+                    showNotice('Error', data.error || 'Failed to save segment.');
                 }
             } catch (err) {
-                showNotice('Hata', 'Bağlantı hatası: ' + err.message);
+                showNotice('Error', 'Connection error: ' + err.message);
             }
         }
 
         async function deleteTopologySegment(id) {
-            showConfirm('Segmenti Sil', 'Bu ağ segmentini topolojiden silmek istediğinize emin misiniz?', async () => {
+            showConfirm('Delete Segment', 'Are you sure you want to delete this network segment from the topology?', async () => {
                 try {
                     const res = await apiFetch('/api/topology/delete', {
                         method: 'POST',
@@ -12174,14 +12268,14 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         body: JSON.stringify({ id })
                     });
                     if (res.ok) {
-                        showToast('Segment başarıyla silindi.', 'success');
+                        showToast('Segment deleted successfully.', 'success');
                         fetchTopology();
                     } else {
                         const d = await res.json();
-                        showNotice('Hata', d.error || 'Segment silinemedi.');
+                        showNotice('Error', d.error || 'Failed to delete segment.');
                     }
                 } catch(e) {
-                    showNotice('Hata', e.message);
+                    showNotice('Error', e.message);
                 }
             });
         }
@@ -12192,7 +12286,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const resBox = document.getElementById('sniffTestResult');
 
             if (!ip) {
-                showNotice('Uyarı', 'Lütfen test için bir hedef IP (Destination IP) giriniz.');
+                showNotice('Warning', 'Please enter a Destination IP for testing.');
                 return;
             }
 
@@ -12200,7 +12294,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             resBox.style.background = 'rgba(0, 229, 255, 0.1)';
             resBox.style.border = '1px solid rgba(0, 229, 255, 0.3)';
             resBox.style.color = 'var(--accent-cyan)';
-            resBox.innerHTML = '&#129416; Canlı paket dinleniyor ve hedef IP ağ topolojisiyle karşılaştırılıyor...';
+            resBox.innerHTML = '&#129416; Sniffing live packet and matching destination IP against network topology...';
 
             try {
                 const res = await apiFetch('/api/sniffer/test', {
@@ -12223,8 +12317,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         if (asset.ai_topology_note) {
                             aiNoteHtml = `
                                 <div style="margin-top: 8px; padding: 10px; background: rgba(255,159,10,0.12); border-left: 3px solid #ff9f0a; border-radius: 4px;">
-                                    <strong style="color: #ff9f0a;">&#129302; AI Yorumu:</strong> ${escapeHtml(asset.ai_topology_note.commentary)}<br>
-                                    <strong style="color: var(--accent-cyan); font-size: 11.5px; margin-top: 4px; display: block;">Öneri: ${escapeHtml(asset.ai_topology_note.recommendation)}</strong>
+                                    <strong style="color: #ff9f0a;">&#129302; AI Commentary:</strong> ${escapeHtml(asset.ai_topology_note.commentary)}<br>
+                                    <strong style="color: var(--accent-cyan); font-size: 11.5px; margin-top: 4px; display: block;">Recommendation: ${escapeHtml(asset.ai_topology_note.recommendation)}</strong>
                                 </div>
                             `;
                         }
@@ -12232,9 +12326,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         resBox.style.border = '1px solid rgba(255, 159, 10, 0.4)';
                         resBox.style.color = '#ff9f0a';
                         resBox.innerHTML = `
-                            <strong>&#9888; EŞLEŞME BULUNAMADI - ANALİST KUYRUĞUNA YÖNLENDİRİLDİ</strong><br>
-                            Hedef IP (Destination IP): <code>${escapeHtml(asset.destination_ip || asset.resolved_ip)}</code> topoloji haritasında kayıtlı hiçbir CIDR ile eşleşmedi.
-                            Bulgular envanterine <em>"Belirsiz / İnceleme Bekliyor"</em> durumuyla eklendi.<br>
+                            <strong>&#9888; NO MATCH FOUND - ROUTED TO ANALYST QUEUE</strong><br>
+                            Destination IP: <code>${escapeHtml(asset.destination_ip || asset.resolved_ip)}</code> did not match any registered CIDR in the topology map.
+                            Added to the findings inventory with status <em>"Uncertain / Pending Review"</em>.<br>
                             ${aiNoteHtml}
                         `;
                     } else {
@@ -12242,9 +12336,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         resBox.style.border = '1px solid rgba(48, 209, 88, 0.4)';
                         resBox.style.color = '#4cd964';
                         resBox.innerHTML = `
-                            <strong>&#10004; TOPOLOJİ EŞLEŞMESİ BAŞARILI!</strong><br>
-                            Hedef IP (Destination IP): <code>${escapeHtml(asset.destination_ip || asset.resolved_ip)}</code> &rarr; <strong>${escapeHtml(asset.network_segment)}</strong> (<code>${escapeHtml(asset.network_cidr)}</code>) ile eşleşti.<br>
-                            Şifreleme Denetimi: <code>${escapeHtml(asset.tls_version)}</code> - <code>${escapeHtml(asset.cipher_name)}</code> (${escapeHtml(asset.kex_status)}) başarıyla denetlendi ve bulgulara işlendi.
+                            <strong>&#10004; TOPOLOGY MATCH SUCCESSFUL!</strong><br>
+                            Destination IP: <code>${escapeHtml(asset.destination_ip || asset.resolved_ip)}</code> &rarr; matched <strong>${escapeHtml(asset.network_segment)}</strong> (<code>${escapeHtml(asset.network_cidr)}</code>).<br>
+                            Encryption Audit: <code>${escapeHtml(asset.tls_version)}</code> - <code>${escapeHtml(asset.cipher_name)}</code> (${escapeHtml(asset.kex_status)}) audited successfully and recorded in findings.
                         `;
                     }
                     fetchInventory();
@@ -12252,19 +12346,19 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     resBox.style.background = 'rgba(255, 69, 58, 0.12)';
                     resBox.style.border = '1px solid rgba(255, 69, 58, 0.4)';
                     resBox.style.color = '#ff6b64';
-                    resBox.innerHTML = `<strong>Hata:</strong> ${escapeHtml(data.error || 'Test başarısız')}`;
+                    resBox.innerHTML = `<strong>Error:</strong> ${escapeHtml(data.error || 'Test failed')}`;
                 }
             } catch(err) {
                 resBox.style.background = 'rgba(255, 69, 58, 0.12)';
                 resBox.style.border = '1px solid rgba(255, 69, 58, 0.4)';
                 resBox.style.color = '#ff6b64';
-                resBox.innerHTML = `<strong>İstek Hatası:</strong> ${escapeHtml(err.message)}`;
+                resBox.innerHTML = `<strong>Request Error:</strong> ${escapeHtml(err.message)}`;
             }
         }
 
 
         /* ---------------------------------------------------- */
-        /* Syslog & SIEM Entegrasyonu Fonksiyonları             */
+        /* Syslog & SIEM Integration Functions                  */
         /* ---------------------------------------------------- */
         let currentSyslogConfig = {
             enabled: false,
@@ -12303,7 +12397,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 updateSyslogBadge();
                 renderSyslogServers();
             } catch (e) {
-                console.error("Syslog ayarlari yuklenemedi:", e);
+                console.error("Failed to load syslog settings:", e);
             }
         }
 
@@ -12315,21 +12409,21 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const totalCount = servers.length;
 
             if (countBadge) {
-                countBadge.textContent = totalCount + " Hedef";
+                countBadge.textContent = totalCount + " Targets";
             }
 
             if (!badge) return;
             if (currentSyslogConfig.enabled) {
                 if (activeCount > 0) {
                     badge.className = "status-pill pill-compliant";
-                    badge.innerHTML = "&#10004; Syslog Aktif (" + activeCount + " Hedef)";
+                    badge.innerHTML = "&#10004; Syslog Active (" + activeCount + " Targets)";
                 } else {
                     badge.className = "status-pill pill-transitional";
-                    badge.innerHTML = "&#9888; Syslog Aktif (Etkin Hedef Yok)";
+                    badge.innerHTML = "&#9888; Syslog Active (No Enabled Targets)";
                 }
             } else {
                 badge.className = "status-pill pill-transitional";
-                badge.innerHTML = "&#9888; Syslog Devre Dışı";
+                badge.innerHTML = "&#9888; Syslog Disabled";
             }
         }
 
@@ -12349,12 +12443,12 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 container.innerHTML = `
                     <div style="text-align: center; padding: 36px 20px; border: 1px dashed var(--border); border-radius: 10px; color: var(--text-secondary); background: rgba(255, 255, 255, 0.01);">
                         <div style="font-size: 34px; margin-bottom: 10px; opacity: 0.85;">&#128228;</div>
-                        <strong style="color: #fff; font-size: 15px; display: block; margin-bottom: 6px;">Henüz Tanımlı Syslog / SIEM Hedefi Yok</strong>
+                        <strong style="color: #fff; font-size: 15px; display: block; margin-bottom: 6px;">No Syslog / SIEM Targets Configured Yet</strong>
                         <p style="font-size: 12.5px; margin: 0 auto 18px auto; max-width: 480px; line-height: 1.5;">
-                            Giriş/çıkış hareketleri, analist aksiyonları, BGP anomali sinyalleri ve yeni ağ bulgularını merkezi SIEM/SOC altyapınıza RFC 3164 standardında aktarmak için entegrasyon ekleyin.
+                            Add an integration to forward login/logout events, analyst actions, BGP anomaly signals, and new network findings to your central SIEM/SOC infrastructure in RFC 3164 format.
                         </p>
                         <button type="button" class="btn-scan" style="padding: 8px 18px; font-size: 13px; margin: 0 auto; display: inline-flex; align-items: center; gap: 8px; background: rgba(0, 229, 255, 0.12); border-color: var(--accent-cyan); color: #fff;" onclick="openSyslogServerModal()">
-                            <span>&#10010;</span> Yeni Entegrasyon Ekle
+                            <span>&#10010;</span> Add New Integration
                         </button>
                     </div>
                 `;
@@ -12380,9 +12474,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                                 </div>
                                 <div>
                                     <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                                        <strong style="color: #fff; font-size: 14px;">${escapeHtml(s.name || "Syslog Hedefi")}</strong>
+                                        <strong style="color: #fff; font-size: 14px;">${escapeHtml(s.name || "Syslog Target")}</strong>
                                         <span class="status-pill ${isEnabled ? 'pill-compliant' : 'pill-transitional'}" style="font-size: 10.5px; padding: 2px 7px;">
-                                            ${isEnabled ? "Aktif" : "Devre Dışı"}
+                                            ${isEnabled ? "Active" : "Disabled"}
                                         </span>
                                         <span style="background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.12); color: var(--accent-cyan); font-family: monospace; font-size: 11px; padding: 2px 6px; border-radius: 4px;">
                                             ${proto}
@@ -12395,7 +12489,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             </div>
 
                             <div style="display: flex; align-items: center; gap: 10px;">
-                                <label class="switch" title="Bu hedefi etkinleştir/kapat">
+                                <label class="switch" title="Enable/disable this target">
                                     <input type="checkbox" ${isEnabled ? 'checked' : ''} onchange="toggleSyslogServerEnabled('${escapeHtml(s.id)}', this.checked)">
                                     <span class="slider round"></span>
                                 </label>
@@ -12408,13 +12502,13 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
                         <div style="display: flex; justify-content: flex-end; gap: 8px; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 10px; margin-top: 10px;">
                             <button type="button" id="btnTestServer_${escapeHtml(s.id)}" class="btn-scan" style="padding: 5px 12px; font-size: 11.5px; background: rgba(0, 229, 255, 0.08); border-color: rgba(0, 229, 255, 0.3); color: var(--accent-cyan);" onclick="testSingleSyslogServer('${escapeHtml(s.id)}')">
-                                <span>&#9889;</span> Test Et
+                                <span>&#9889;</span> Test
                             </button>
                             <button type="button" class="btn-scan" style="padding: 5px 12px; font-size: 11.5px; background: rgba(255, 255, 255, 0.06); border-color: var(--border); color: #fff;" onclick="openSyslogServerModal('${escapeHtml(s.id)}')">
-                                <span>&#9998;</span> Düzenle
+                                <span>&#9998;</span> Edit
                             </button>
                             <button type="button" class="btn-scan" style="padding: 5px 12px; font-size: 11.5px; background: rgba(255, 69, 58, 0.1); border-color: rgba(255, 69, 58, 0.3); color: #ff6b64;" onclick="deleteSyslogServer('${escapeHtml(s.id)}')">
-                                <span>&#128465;</span> Sil
+                                <span>&#128465;</span> Delete
                             </button>
                         </div>
                     </div>
@@ -12441,7 +12535,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             if (id) {
                 const s = (currentSyslogConfig.servers || []).find(item => item && item.id === id);
                 if (s) {
-                    document.getElementById('modalSyslogTitle').innerText = 'Syslog / SIEM Hedefini Düzenle';
+                    document.getElementById('modalSyslogTitle').innerText = 'Edit Syslog / SIEM Target';
                     document.getElementById('modalSyslogId').value = s.id || '';
                     document.getElementById('modalSyslogName').value = s.name || '';
                     document.getElementById('modalSyslogEnabled').checked = s.enabled !== false;
@@ -12453,9 +12547,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     document.getElementById('modalSyslogDesc').value = s.description || '';
                 }
             } else {
-                document.getElementById('modalSyslogTitle').innerText = 'Yeni Syslog / SIEM Hedefi Ekle';
+                document.getElementById('modalSyslogTitle').innerText = 'Add New Syslog / SIEM Target';
                 document.getElementById('modalSyslogId').value = '';
-                document.getElementById('modalSyslogName').value = 'Yeni SIEM Entegrasyonu';
+                document.getElementById('modalSyslogName').value = 'New SIEM Integration';
                 document.getElementById('modalSyslogEnabled').checked = true;
                 document.getElementById('modalSyslogProtocol').value = 'UDP';
                 document.getElementById('modalSyslogHost').value = '127.0.0.1';
@@ -12476,7 +12570,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
         async function saveModalSyslogServer() {
             const id = document.getElementById('modalSyslogId').value.trim();
-            const name = document.getElementById('modalSyslogName').value.trim() || 'SIEM Sunucusu';
+            const name = document.getElementById('modalSyslogName').value.trim() || 'SIEM Server';
             const enabled = document.getElementById('modalSyslogEnabled').checked;
             const protocol = document.getElementById('modalSyslogProtocol').value.toUpperCase();
             const host = document.getElementById('modalSyslogHost').value.trim() || '127.0.0.1';
@@ -12507,8 +12601,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
         async function deleteSyslogServer(id) {
             const s = (currentSyslogConfig.servers || []).find(item => item && item.id === id);
-            const name = s ? (s.name || 'bu hedefi') : 'bu hedefi';
-            if (!confirm('\"' + name + '\" entegrasyon hedefini silmek istediğinize emin misiniz?')) {
+            const name = s ? (s.name || 'this target') : 'this target';
+            if (!confirm('Are you sure you want to delete integration target \"' + name + '\"?')) {
                 return;
             }
             currentSyslogConfig.servers = (currentSyslogConfig.servers || []).filter(item => item && item.id !== id);
@@ -12535,7 +12629,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             resultBox.style.background = 'rgba(0, 229, 255, 0.1)';
             resultBox.style.border = '1px solid rgba(0, 229, 255, 0.3)';
             resultBox.style.color = 'var(--accent-cyan)';
-            resultBox.innerHTML = 'Test mesaji iletiliyor (' + host + ':' + port + ' ' + protocol + ')...';
+            resultBox.innerHTML = 'Sending test message (' + host + ':' + port + ' ' + protocol + ')...';
 
             try {
                 const res = await apiFetch('/api/syslog/test', {
@@ -12548,18 +12642,18 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     resultBox.style.background = 'rgba(48, 209, 88, 0.12)';
                     resultBox.style.border = '1px solid rgba(48, 209, 88, 0.4)';
                     resultBox.style.color = '#4cd964';
-                    resultBox.innerHTML = '<strong>&#10004; Syslog Iletimi Basarili!</strong><br>' + escapeHtml(data.message);
+                    resultBox.innerHTML = '<strong>&#10004; Syslog Delivery Successful!</strong><br>' + escapeHtml(data.message);
                 } else {
                     resultBox.style.background = 'rgba(255, 69, 58, 0.12)';
                     resultBox.style.border = '1px solid rgba(255, 69, 58, 0.4)';
                     resultBox.style.color = '#ff6b64';
-                    resultBox.innerHTML = '<strong>&#9888; Syslog Hatasi:</strong><br>' + escapeHtml(data.message || 'Baglanti kurulamadi');
+                    resultBox.innerHTML = '<strong>&#9888; Syslog Error:</strong><br>' + escapeHtml(data.message || 'Connection failed');
                 }
             } catch (err) {
                 resultBox.style.background = 'rgba(255, 69, 58, 0.12)';
                 resultBox.style.border = '1px solid rgba(255, 69, 58, 0.4)';
                 resultBox.style.color = '#ff6b64';
-                resultBox.innerHTML = '<strong>&#9888; Ag Hatasi:</strong> ' + escapeHtml(err.message);
+                resultBox.innerHTML = '<strong>&#9888; Network Error:</strong> ' + escapeHtml(err.message);
             } finally {
                 if (btn) btn.disabled = false;
                 if (icon) icon.innerText = '⚡';
@@ -12576,7 +12670,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             resBox.style.background = 'rgba(0, 229, 255, 0.1)';
             resBox.style.border = '1px solid rgba(0, 229, 255, 0.3)';
             resBox.style.color = 'var(--accent-cyan)';
-            resBox.innerHTML = 'Test mesaji gonderiliyor...';
+            resBox.innerHTML = 'Sending test message...';
 
             try {
                 const res = await apiFetch('/api/syslog/test', {
@@ -12589,18 +12683,18 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     resBox.style.background = 'rgba(48, 209, 88, 0.12)';
                     resBox.style.border = '1px solid rgba(48, 209, 88, 0.4)';
                     resBox.style.color = '#4cd964';
-                    resBox.innerHTML = '<strong>&#10004; Basarili:</strong> ' + escapeHtml(data.message);
+                    resBox.innerHTML = '<strong>&#10004; Success:</strong> ' + escapeHtml(data.message);
                 } else {
                     resBox.style.background = 'rgba(255, 69, 58, 0.12)';
                     resBox.style.border = '1px solid rgba(255, 69, 58, 0.4)';
                     resBox.style.color = '#ff6b64';
-                    resBox.innerHTML = '<strong>&#9888; Hata:</strong> ' + escapeHtml(data.message || 'Iletim basarisiz');
+                    resBox.innerHTML = '<strong>&#9888; Error:</strong> ' + escapeHtml(data.message || 'Delivery failed');
                 }
             } catch (err) {
                 resBox.style.background = 'rgba(255, 69, 58, 0.12)';
                 resBox.style.border = '1px solid rgba(255, 69, 58, 0.4)';
                 resBox.style.color = '#ff6b64';
-                resBox.innerHTML = '<strong>&#9888; Istek Hatasi:</strong> ' + escapeHtml(err.message);
+                resBox.innerHTML = '<strong>&#9888; Request Error:</strong> ' + escapeHtml(err.message);
             } finally {
                 if (btn) btn.disabled = false;
             }
@@ -12621,27 +12715,27 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 const data = await res.json();
                 if (res.ok) {
                     if (!silent) {
-                        showNotice('Başarılı', 'Syslog & SIEM entegrasyon yapılandırması başarıyla kaydedildi.', '<span style="font-size:38px; color:#4cd964;">&#10004;</span>');
+                        showNotice('Success', 'Syslog & SIEM integration configuration saved successfully.', '<span style="font-size:38px; color:#4cd964;">&#10004;</span>');
                     }
                     if (globalBox) {
                         globalBox.style.display = 'block';
                         globalBox.style.background = 'rgba(48, 209, 88, 0.12)';
                         globalBox.style.border = '1px solid rgba(48, 209, 88, 0.4)';
                         globalBox.style.color = '#4cd964';
-                        globalBox.innerHTML = '<strong>&#10004; Yapılandırma güncellendi:</strong> ' + (payload.servers.length) + ' adet Syslog hedefi kaydedildi.';
+                        globalBox.innerHTML = '<strong>&#10004; Configuration updated:</strong> ' + (payload.servers.length) + ' Syslog target(s) saved.';
                         setTimeout(() => { if (globalBox) globalBox.style.display = 'none'; }, 5000);
                     }
                     fetchSyslogSettings();
                 } else {
-                    showNotice('Hata', data.error || 'Syslog yapılandırması kaydedilemedi.');
+                    showNotice('Error', data.error || 'Failed to save Syslog configuration.');
                 }
             } catch (err) {
-                showNotice('Hata', 'Sunucu bağlantı hatası: ' + err.message);
+                showNotice('Error', 'Server connection error: ' + err.message);
             }
         }
 
         /* ---------------------------------------------------- */
-        /* PDF Rapor Şablonu & Görsel Kimlik Yönetimi           */
+        /* PDF Report Template & Visual Identity Management     */
         /* ---------------------------------------------------- */
         let currentPdfTemplateConfig = null;
         let pendingPdfLogoFile = null;
@@ -12686,7 +12780,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
                 updatePdfBannerPreview();
             } catch (e) {
-                console.error('PDF şablon ayarları yüklenemedi:', e);
+                console.error('Failed to load PDF template settings:', e);
             }
         }
 
@@ -12793,7 +12887,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         function processPdfLogoFile(file) {
             if (!file) return;
             if (file.size > 5 * 1024 * 1024) {
-                showNotice('Uyarı', 'Logo dosya boyutu 5 MB sınırını aşamaz.');
+                showNotice('Warning', 'Logo file size cannot exceed the 5 MB limit.');
                 return;
             }
             pendingPdfLogoFile = file;
@@ -12833,10 +12927,10 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     currentPdfTemplateConfig.custom_logo_height = targetH;
 
                     updatePdfBannerPreview();
-                    showToast('Kurumsal logo işlendi ve başlık önizlemesine yerleştirildi.', 'info');
+                    showToast('Corporate logo processed and placed in the header preview.', 'info');
                 };
                 img.onerror = function() {
-                    showNotice('Hata', 'Logo görseli yüklenemedi. Geçerli bir görsel dosyası seçtiğinizden emin olun.');
+                    showNotice('Error', 'Failed to load logo image. Please ensure you selected a valid image file.');
                 };
                 img.src = ev.target.result;
             };
@@ -12853,7 +12947,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const fileInput = document.getElementById('pdfLogoFileInput');
             if (fileInput) fileInput.value = '';
             updatePdfBannerPreview();
-            showToast('Kurumsal logo şablondan kaldırıldı.', 'info');
+            showToast('Corporate logo removed from the template.', 'info');
         }
 
         async function savePdfTemplateConfig() {
@@ -12899,18 +12993,18 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 const data = await res.json();
                 if (res.ok) {
                     currentPdfTemplateConfig = data.config;
-                    showNotice('Başarılı', 'PDF Rapor Şablonu yapılandırması başarıyla kaydedildi.', '<span style="font-size:38px; color:#4cd964;">&#10004;</span>');
+                    showNotice('Success', 'PDF Report Template configuration saved successfully.', '<span style="font-size:38px; color:#4cd964;">&#10004;</span>');
                     updatePdfBannerPreview();
                 } else {
-                    showNotice('Hata', data.error || 'Şablon ayarları kaydedilemedi.');
+                    showNotice('Error', data.error || 'Failed to save template settings.');
                 }
             } catch (err) {
-                showNotice('Hata', 'Sunucu bağlantı hatası: ' + err.message);
+                showNotice('Error', 'Server connection error: ' + err.message);
             }
         }
 
         async function resetPdfTemplateConfig() {
-            if (!confirm('PDF Rapor Şablonunu ve logo yapılandırmasını varsayılan fabrika ayarlarına sıfırlamak istediğinize emin misiniz?')) {
+            if (!confirm('Are you sure you want to reset the PDF Report Template and logo configuration to factory defaults?')) {
                 return;
             }
             try {
@@ -12926,26 +13020,26 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     const fileInput = document.getElementById('pdfLogoFileInput');
                     if (fileInput) fileInput.value = '';
                     fetchPdfTemplateSettings();
-                    showNotice('Sıfırlandı', 'PDF Rapor Şablonu fabrika ayarlarına döndürüldü.', '<span style="font-size:38px; color:#0D5EAF;">&#8634;</span>');
+                    showNotice('Reset', 'PDF Report Template has been restored to factory defaults.', '<span style="font-size:38px; color:#0D5EAF;">&#8634;</span>');
                 } else {
-                    showNotice('Hata', data.error || 'Şablon sıfırlanamadı.');
+                    showNotice('Error', data.error || 'Failed to reset template.');
                 }
             } catch (err) {
-                showNotice('Hata', 'Sunucu bağlantı hatası: ' + err.message);
+                showNotice('Error', 'Server connection error: ' + err.message);
             }
         }
 
         async function downloadPdfPreview() {
-            showToast('Örnek PDF raporu üretiliyor ve indiriliyor...', 'info');
+            showToast('Generating and downloading sample PDF report...', 'info');
             try {
                 const res = await apiFetch(`/api/export/pdf?preview=1&t=${Date.now()}`);
                 if (!res.ok) {
-                    let errMsg = `Sunucu hatası (HTTP ${res.status})`;
+                    let errMsg = `Server error (HTTP ${res.status})`;
                     try {
                         const errData = await res.json();
                         if (errData.error) errMsg = errData.error;
                     } catch (_) {}
-                    showNotice('Hata', errMsg);
+                    showNotice('Error', errMsg);
                     return;
                 }
                 const blob = await res.blob();
@@ -12954,22 +13048,22 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 const link = document.createElement('a');
                 link.style.display = 'none';
                 link.href = blobUrl;
-                link.download = `PanoptextQ_Denetim_Sablon_Onizleme_${nowStr}.pdf`;
+                link.download = `PanoptextQ_Audit_Template_Preview_${nowStr}.pdf`;
                 document.body.appendChild(link);
                 link.click();
                 setTimeout(() => {
                     document.body.removeChild(link);
                     window.URL.revokeObjectURL(blobUrl);
                 }, 4000);
-                showToast('Örnek PDF raporu başarıyla indirildi.', 'success');
+                showToast('Sample PDF report downloaded successfully.', 'success');
             } catch (err) {
                 console.error('PDF preview download error:', err);
-                showNotice('Hata', 'PDF önizleme indirilemedi: ' + err.message);
+                showNotice('Error', 'Failed to download PDF preview: ' + err.message);
             }
         }
 
         /* ---------------------------------------------------- */
-        /* Keygen.sh Lisans Yönetimi & Gatekeeper Fonksiyonları  */
+        /* Keygen.sh License Management & Gatekeeper Functions  */
         /* ---------------------------------------------------- */
         let currentLicenseInfo = null;
         window.currentLicenseInfo = null;
@@ -12989,7 +13083,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     return data;
                 }
             } catch (e) {
-                console.error("fetchLicenseStatus hatası:", e);
+                console.error("fetchLicenseStatus error:", e);
             }
             return null;
         }
@@ -12999,7 +13093,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
             const isActive = !!info.is_active;
 
-            // 1. Üst Header Lisans Rozeti
+            // 1. Top Header License Badge
             const headerBadge = document.getElementById('headerLicenseBadge');
             if (headerBadge) {
                 if (isActive) {
@@ -13007,17 +13101,17 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     headerBadge.style.background = 'rgba(76, 217, 100, 0.15)';
                     headerBadge.style.color = '#4cd964';
                     headerBadge.style.borderColor = 'rgba(76, 217, 100, 0.3)';
-                    headerBadge.innerHTML = '&#10004; Lisans Aktif (' + (info.days_remaining || 0) + ' gün)';
+                    headerBadge.innerHTML = '&#10004; License Active (' + (info.days_remaining || 0) + ' days)';
                 } else {
                     headerBadge.className = 'status-pill pill-critical';
                     headerBadge.style.background = '';
                     headerBadge.style.color = '';
                     headerBadge.style.borderColor = '';
-                    headerBadge.innerHTML = '&#128274; Lisanssız (Kilitli)';
+                    headerBadge.innerHTML = '&#128274; Unlicensed (Locked)';
                 }
             }
 
-            // 2. Lisans Yönetim Ekranı Durum Rozeti
+            // 2. License Management Screen Status Badge
             const statusBadge = document.getElementById('licenseStatusBadge');
             if (statusBadge) {
                 if (isActive) {
@@ -13025,53 +13119,53 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     statusBadge.style.background = 'rgba(76, 217, 100, 0.15)';
                     statusBadge.style.color = '#4cd964';
                     statusBadge.style.borderColor = 'rgba(76, 217, 100, 0.3)';
-                    statusBadge.innerHTML = '&#10004; Aktif & Canlı Doğrulandı';
+                    statusBadge.innerHTML = '&#10004; Active & Live Validated';
                 } else {
                     statusBadge.className = 'status-pill pill-critical';
                     statusBadge.style.background = '';
                     statusBadge.style.color = '';
                     statusBadge.style.borderColor = '';
-                    statusBadge.innerHTML = '&#128274; Lisanssız (Sistem Kilitli)';
+                    statusBadge.innerHTML = '&#128274; Unlicensed (System Locked)';
                 }
             }
 
-            // 3. Karantina / Kilitli Uyarı Bannerı
+            // 3. Quarantine / Lockout Warning Banner
             const lockoutBanner = document.getElementById('licenseLockoutBanner');
             if (lockoutBanner) {
                 lockoutBanner.style.display = isActive ? 'none' : 'block';
             }
 
-            // 4. Donanım Parmak İzi (Hardware Fingerprint)
+            // 4. Hardware Fingerprint
             const fpInput = document.getElementById('licenseMachineFingerprint');
             if (fpInput && info.fingerprint) {
                 fpInput.value = info.fingerprint;
             }
 
-            // 5. Form ve Detay Kartı Görünürlükleri
+            // 5. Form and Detail Card Visibility
             const formSec = document.getElementById('licenseActivationFormSection');
             const detailSec = document.getElementById('licenseActiveDetailsSection');
             if (formSec) formSec.style.display = isActive ? 'none' : 'block';
             if (detailSec) detailSec.style.display = isActive ? 'block' : 'none';
 
-            // 6. Aktif Lisans Detay Alanları
+            // 6. Active License Detail Fields
             if (isActive) {
                 const elName = document.getElementById('licDetailName');
-                if (elName) elName.textContent = info.name || 'Panoptext.Q Kurumsal';
+                if (elName) elName.textContent = info.name || 'Panoptext.Q Enterprise';
 
                 const elDays = document.getElementById('licDetailDays');
-                if (elDays) elDays.textContent = `${info.days_remaining || 0} gün`;
+                if (elDays) elDays.textContent = `${info.days_remaining || 0} days`;
 
                 const elExp = document.getElementById('licDetailExpiry');
                 if (elExp) {
                     if (info.expiry) {
                         try {
                             const expDate = new Date(info.expiry);
-                            elExp.textContent = expDate.toLocaleDateString('tr-TR', { year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+                            elExp.textContent = expDate.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
                         } catch (_) {
                             elExp.textContent = info.expiry;
                         }
                     } else {
-                        elExp.textContent = 'Süresiz';
+                        elExp.textContent = 'Perpetual';
                     }
                 }
 
@@ -13080,12 +13174,12 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     if (info.last_validated) {
                         try {
                             const valDate = new Date(info.last_validated);
-                            elCheck.textContent = valDate.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' (Keygen Canlı)';
+                            elCheck.textContent = valDate.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' (Keygen Live)';
                         } catch (_) {
-                            elCheck.textContent = 'Güncel';
+                            elCheck.textContent = 'Up to Date';
                         }
                     } else {
-                        elCheck.textContent = 'Güncel';
+                        elCheck.textContent = 'Up to Date';
                     }
                 }
 
@@ -13112,14 +13206,14 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     resultBox.style.background = 'rgba(255, 69, 58, 0.12)';
                     resultBox.style.border = '1px solid rgba(255, 69, 58, 0.4)';
                     resultBox.style.color = '#ff6b64';
-                    resultBox.innerHTML = '<strong>Hata:</strong> Lütfen geçerli bir Keygen.sh lisans anahtarı giriniz.';
+                    resultBox.innerHTML = '<strong>Error:</strong> Please enter a valid Keygen.sh license key.';
                 }
                 return;
             }
 
             if (btn) {
                 btn.disabled = true;
-                btn.innerHTML = '<span>⏳</span> Keygen.sh Doğrulanıyor...';
+                btn.innerHTML = '<span>⏳</span> Validating with Keygen.sh...';
             }
             if (resultBox) resultBox.style.display = 'none';
 
@@ -13137,8 +13231,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 if (res.ok && data.status === 'ok') {
                     await fetchLicenseStatus();
                     if (keyInput) keyInput.value = '';
-                    showNotice('Lisans Aktifleştirildi', 'Panoptext.Q lisansı başarıyla doğrulandı ve bu sunucuya bağlandı. Tüm sistem modülleri ve telemetri servisleri kullanıma açılmıştır.', '<span style="font-size:38px; color:#4cd964;">&#10004;</span>');
-                    showToast('Lisans başarıyla etkinleştirildi.', 'success');
+                    showNotice('License Activated', 'Panoptext.Q license has been validated and bound to this server. All system modules and telemetry services are now unlocked.', '<span style="font-size:38px; color:#4cd964;">&#10004;</span>');
+                    showToast('License activated successfully.', 'success');
                     if (typeof updateHndlNavBadge === 'function') updateHndlNavBadge();
                     if (typeof updateBgpNavBadge === 'function') updateBgpNavBadge();
                     switchView('dashboard');
@@ -13148,9 +13242,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         resultBox.style.background = 'rgba(255, 69, 58, 0.12)';
                         resultBox.style.border = '1px solid rgba(255, 69, 58, 0.4)';
                         resultBox.style.color = '#ff6b64';
-                        resultBox.innerHTML = `<strong>Aktivasyon Başarısız:</strong> ${data.error || 'Lisans doğrulanamadı.'}`;
+                        resultBox.innerHTML = `<strong>Activation Failed:</strong> ${data.error || 'License could not be validated.'}`;
                     }
-                    showToast(data.error || 'Lisans aktivasyonu başarısız.', 'error');
+                    showToast(data.error || 'License activation failed.', 'error');
                 }
             } catch (err) {
                 console.error('License activation error:', err);
@@ -13159,18 +13253,18 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     resultBox.style.background = 'rgba(255, 69, 58, 0.12)';
                     resultBox.style.border = '1px solid rgba(255, 69, 58, 0.4)';
                     resultBox.style.color = '#ff6b64';
-                    resultBox.innerHTML = `<strong>Bağlantı Hatası:</strong> ${err.message}`;
+                    resultBox.innerHTML = `<strong>Connection Error:</strong> ${err.message}`;
                 }
             } finally {
                 if (btn) {
                     btn.disabled = false;
-                    btn.innerHTML = '<span id="btnActivateLicenseIcon">&#128273;</span> Lisansı Doğrula ve Aktifleştir';
+                    btn.innerHTML = '<span id="btnActivateLicenseIcon">&#128273;</span> Validate and Activate License';
                 }
             }
         }
 
         async function handleDeactivateLicense() {
-            if (!confirm('Lisansı bu sunucudan kaldırmak istediğinize emin misiniz? Sistem karantinaya alınacak ve makine kaydı Keygen.sh üzerinden silinecektir.')) {
+            if (!confirm('Are you sure you want to remove the license from this server? The system will be quarantined and the machine record will be deleted from Keygen.sh.')) {
                 return;
             }
             try {
@@ -13187,12 +13281,12 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 if (res.ok) {
                     await fetchLicenseStatus();
                     switchView('license-settings');
-                    showToast('Lisans bu sunucudan kaldırıldı. Sistem karantinaya alındı.', 'warning');
+                    showToast('License removed from this server. System has been quarantined.', 'warning');
                 } else {
-                    showNotice('Hata', data.error || 'Lisans kaldırılamadı.');
+                    showNotice('Error', data.error || 'Failed to remove license.');
                 }
             } catch (err) {
-                showNotice('Hata', 'İstek başarısız: ' + err.message);
+                showNotice('Error', 'Request failed: ' + err.message);
             }
         }
 
@@ -13201,26 +13295,26 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             if (!input || !input.value) return;
             if (navigator.clipboard && navigator.clipboard.writeText) {
                 navigator.clipboard.writeText(input.value).then(() => {
-                    showToast('Donanım parmak izi panoya kopyalandı.', 'info');
+                    showToast('Hardware fingerprint copied to clipboard.', 'info');
                 }).catch(() => {
                     input.select();
                     document.execCommand('copy');
-                    showToast('Donanım parmak izi panoya kopyalandı.', 'info');
+                    showToast('Hardware fingerprint copied to clipboard.', 'info');
                 });
             } else {
                 input.select();
                 document.execCommand('copy');
-                showToast('Donanım parmak izi panoya kopyalandı.', 'info');
+                showToast('Hardware fingerprint copied to clipboard.', 'info');
             }
         }
 
         async function checkLicenseNow() {
-            showToast('Keygen.sh canlı lisans denetimi yapılıyor...', 'info');
+            showToast('Running live Keygen.sh license check...', 'info');
             const data = await fetchLicenseStatus();
             if (data && data.is_active) {
-                showToast('Lisans doğrulandı, aktif durumda (' + data.days_remaining + ' gün kaldı).', 'success');
+                showToast('License verified and active (' + data.days_remaining + ' days remaining).', 'success');
             } else {
-                showToast('Lisans doğrulanamadı veya süresi dolmuş.', 'error');
+                showToast('License could not be verified or has expired.', 'error');
             }
         }
 
@@ -13233,11 +13327,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         window.isLicenseActiveClient = isLicenseActiveClient;
 
         /* ---------------------------------------------------- */
-        /* Detaylı PDF Dışa Aktarma Fonksiyonu (Blob & Fetch)    */
+        /* Detailed PDF Export Function (Blob & Fetch)          */
         /* ---------------------------------------------------- */
         async function exportFindingsPdf() {
             if (!currentAssets || currentAssets.length === 0) {
-                showToast('Dışa aktarılacak bulgu bulunamadı.', 'warning');
+                showToast('No findings available to export.', 'warning');
                 return;
             }
             const btn = document.getElementById('btnExportPdf');
@@ -13245,20 +13339,20 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             if (btn) {
                 btn.disabled = true;
                 btn.style.opacity = '0.7';
-                btn.innerHTML = '<span>&#8987;</span> Hazırlanıyor...';
+                btn.innerHTML = '<span>&#8987;</span> Preparing...';
             }
-            showToast('Detaylı PDF raporu hazırlanıyor ve indiriliyor...', 'info');
+            showToast('Preparing and downloading detailed PDF report...', 'info');
 
             try {
-                // Kendinden imzalı SSL / tarayıcı indirme yöneticisi ağ hatalarını önlemek için Fetch API + Blob indiricisi
+                // Fetch API + Blob downloader to avoid self-signed SSL / browser download manager network errors
                 const res = await apiFetch(`/api/export/pdf?t=${Date.now()}`);
                 if (!res.ok) {
-                    let errMsg = `Sunucu hatası (HTTP ${res.status})`;
+                    let errMsg = `Server error (HTTP ${res.status})`;
                     try {
                         const errData = await res.json();
                         if (errData.error) errMsg = errData.error;
                     } catch (_) {}
-                    showNotice('Hata', errMsg);
+                    showNotice('Error', errMsg);
                     return;
                 }
                 const blob = await res.blob();
@@ -13267,17 +13361,17 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 const link = document.createElement('a');
                 link.style.display = 'none';
                 link.href = blobUrl;
-                link.download = `PanoptextQ_Bulgular_Raporu_${nowStr}.pdf`;
+                link.download = `PanoptextQ_Findings_Report_${nowStr}.pdf`;
                 document.body.appendChild(link);
                 link.click();
                 setTimeout(() => {
                     document.body.removeChild(link);
                     window.URL.revokeObjectURL(blobUrl);
                 }, 4000);
-                showToast('PDF raporu başarıyla indirildi.', 'success');
+                showToast('PDF report downloaded successfully.', 'success');
             } catch (err) {
                 console.error('PDF export error:', err);
-                showNotice('İndirme Hatası', 'PDF indirilirken bir ağ hatası oluştu: ' + (err.message || err));
+                showNotice('Download Error', 'A network error occurred while downloading the PDF: ' + (err.message || err));
             } finally {
                 if (btn) {
                     btn.disabled = false;
@@ -13288,11 +13382,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         /* ---------------------------------------------------- */
-        /* Tekil Bulgu Detay PDF İndirme Fonksiyonu             */
+        /* Single Finding Detail PDF Download Function          */
         /* ---------------------------------------------------- */
         async function exportSingleFindingPdf() {
             if (!activeModalAsset || !activeModalAsset.id) {
-                showToast('İndirilecek aktif bulgu seçili değil.', 'warning');
+                showToast('No active finding selected for download.', 'warning');
                 return;
             }
             const btn = document.getElementById('btnDownloadSinglePdf');
@@ -13300,20 +13394,20 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             if (btn) {
                 btn.disabled = true;
                 btn.style.opacity = '0.7';
-                btn.innerHTML = '<span>&#8987;</span> PDF Hazırlanıyor...';
+                btn.innerHTML = '<span>&#8987;</span> Preparing PDF...';
             }
-            showToast(`${activeModalAsset.target || activeModalAsset.id} için PDF raporu hazırlanıyor...`, 'info');
+            showToast(`Preparing PDF report for ${activeModalAsset.target || activeModalAsset.id}...`, 'info');
 
             try {
                 const assetIdParam = encodeURIComponent(activeModalAsset.id);
                 const res = await apiFetch(`/api/export/pdf?asset_id=${assetIdParam}&t=${Date.now()}`);
                 if (!res.ok) {
-                    let errMsg = `Sunucu hatası (HTTP ${res.status})`;
+                    let errMsg = `Server error (HTTP ${res.status})`;
                     try {
                         const errData = await res.json();
                         if (errData.error) errMsg = errData.error;
                     } catch (_) {}
-                    showNotice('Hata', errMsg);
+                    showNotice('Error', errMsg);
                     return;
                 }
                 const blob = await res.blob();
@@ -13323,17 +13417,17 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 const link = document.createElement('a');
                 link.style.display = 'none';
                 link.href = blobUrl;
-                link.download = `PanoptextQ_Bulgu_${safeTarget}_${nowStr}.pdf`;
+                link.download = `PanoptextQ_Finding_${safeTarget}_${nowStr}.pdf`;
                 document.body.appendChild(link);
                 link.click();
                 setTimeout(() => {
                     document.body.removeChild(link);
                     window.URL.revokeObjectURL(blobUrl);
                 }, 4000);
-                showToast('Tekil bulgu PDF raporu başarıyla indirildi.', 'success');
+                showToast('Single finding PDF report downloaded successfully.', 'success');
             } catch (err) {
                 console.error('Single finding PDF export error:', err);
-                showNotice('İndirme Hatası', 'Tekil bulgu PDF indirilirken bir ağ hatası oluştu: ' + (err.message || err));
+                showNotice('Download Error', 'A network error occurred while downloading the single finding PDF: ' + (err.message || err));
             } finally {
                 if (btn) {
                     btn.disabled = false;
@@ -13344,11 +13438,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         /* ---------------------------------------------------- */
-        /* Standart CBOM (CycloneDX JSON) Dışa Aktarma Fonk.     */
+        /* Standard CBOM (CycloneDX JSON) Export Function       */
         /* ---------------------------------------------------- */
         async function exportFindingsCbom() {
             if (!currentAssets || currentAssets.length === 0) {
-                showToast('Dışa aktarılacak bulgu bulunamadı.', 'warning');
+                showToast('No findings available to export.', 'warning');
                 return;
             }
             const btn = document.getElementById('btnExportCbom');
@@ -13356,19 +13450,19 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             if (btn) {
                 btn.disabled = true;
                 btn.style.opacity = '0.7';
-                btn.innerHTML = '<span>&#8987;</span> Hazırlanıyor...';
+                btn.innerHTML = '<span>&#8987;</span> Preparing...';
             }
-            showToast('Standart CBOM (CycloneDX JSON) raporu hazırlanıyor ve indiriliyor...', 'info');
+            showToast('Preparing and downloading standard CBOM (CycloneDX JSON) report...', 'info');
 
             try {
                 const res = await apiFetch(`/api/export/cbom?t=${Date.now()}`);
                 if (!res.ok) {
-                    let errMsg = `Sunucu hatası (HTTP ${res.status})`;
+                    let errMsg = `Server error (HTTP ${res.status})`;
                     try {
                         const errData = await res.json();
                         if (errData.error) errMsg = errData.error;
                     } catch (_) {}
-                    showNotice('Hata', errMsg);
+                    showNotice('Error', errMsg);
                     return;
                 }
                 const blob = await res.blob();
@@ -13384,10 +13478,10 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     document.body.removeChild(link);
                     window.URL.revokeObjectURL(blobUrl);
                 }, 4000);
-                showToast('CBOM raporu (CycloneDX 1.6 JSON) başarıyla indirildi.', 'success');
+                showToast('CBOM report (CycloneDX 1.6 JSON) downloaded successfully.', 'success');
             } catch (err) {
                 console.error('CBOM export error:', err);
-                showNotice('İndirme Hatası', 'CBOM indirilirken bir ağ hatası oluştu: ' + (err.message || err));
+                showNotice('Download Error', 'A network error occurred while downloading the CBOM: ' + (err.message || err));
             } finally {
                 if (btn) {
                     btn.disabled = false;
@@ -13398,7 +13492,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         /* ---------------------------------------------------- */
-        /* LLM Entegrasyonu Fonksiyonları                       */
+        /* LLM Integration Functions                            */
         /* ---------------------------------------------------- */
         let activeModalAsset = null;
         let currentAssetBriefings = {}; // assetId -> briefing_data
@@ -13440,15 +13534,15 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 const keyInput = document.getElementById('llmApiKey');
                 if (data.has_key) {
                     keyInput.value = data.masked_key;
-                    keyInput.placeholder = 'Kayıtlı: ' + data.masked_key;
+                    keyInput.placeholder = 'Saved: ' + data.masked_key;
                 } else {
                     keyInput.value = '';
-                    keyInput.placeholder = 'AIzaSy... API anahtarını buraya yapıştırın';
+                    keyInput.placeholder = 'Paste AIzaSy... API key here';
                 }
 
                 updateLLMBadge(data.enabled);
             } catch (e) {
-                console.error('LLM ayarları yüklenemedi:', e);
+                console.error('Failed to load LLM settings:', e);
             }
         }
 
@@ -13458,7 +13552,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             if (!el || !cntEl) return;
             const text = el.value || '';
             const lines = text ? text.split(String.fromCharCode(10)).length : 0;
-            cntEl.innerText = `${text.length} karakter | ${lines} satır`;
+            cntEl.innerText = `${text.length} chars | ${lines} lines`;
         }
 
         function insertPromptTag(tag) {
@@ -13479,7 +13573,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 if (el) {
                     el.value = window._defaultAnalystPrompt;
                     updatePromptMetrics();
-                    showToast('Prompt varsayılan fabrika şablonuna döndürüldü. Kalıcı olması için kaydet butonuna basınız.', 'info');
+                    showToast('Prompt restored to default factory template. Click Save to persist changes.', 'info');
                 }
             }
         }
@@ -13489,10 +13583,10 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             if (!badge) return;
             if (enabled) {
                 badge.className = 'status-pill pill-compliant';
-                badge.innerHTML = '&#10004; LLM Aktif (Çevrimiçi Raporlama)';
+                badge.innerHTML = '&#10004; LLM Active (Online Reporting)';
             } else {
                 badge.className = 'status-pill pill-transitional';
-                badge.innerHTML = '&#9888; LLM Devre Dışı (Yerel Kural Şablonu)';
+                badge.innerHTML = '&#9888; LLM Disabled (Local Rule Template)';
             }
         }
 
@@ -13521,7 +13615,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             resultBox.style.background = 'rgba(0, 229, 255, 0.1)';
             resultBox.style.border = '1px solid rgba(0, 229, 255, 0.3)';
             resultBox.style.color = 'var(--accent-cyan)';
-            resultBox.innerHTML = 'Bağlantı test ediliyor, lütfen bekleyin...';
+            resultBox.innerHTML = 'Testing connection, please wait...';
 
             try {
                 const res = await apiFetch('/api/llm/test', {
@@ -13535,18 +13629,18 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     resultBox.style.background = 'rgba(48, 209, 88, 0.12)';
                     resultBox.style.border = '1px solid rgba(48, 209, 88, 0.4)';
                     resultBox.style.color = '#4cd964';
-                    resultBox.innerHTML = `<strong>&#10004; Bağlantı Başarılı!</strong><br>${escapeHtml(data.message)}`;
+                    resultBox.innerHTML = `<strong>&#10004; Connection Successful!</strong><br>${escapeHtml(data.message)}`;
                 } else {
                     resultBox.style.background = 'rgba(255, 69, 58, 0.12)';
                     resultBox.style.border = '1px solid rgba(255, 69, 58, 0.4)';
                     resultBox.style.color = '#ff6b64';
-                    resultBox.innerHTML = `<strong>&#9888; Bağlantı Başarısız:</strong><br>${escapeHtml(data.message || 'Bilinmeyen hata')}`;
+                    resultBox.innerHTML = `<strong>&#9888; Connection Failed:</strong><br>${escapeHtml(data.message || 'Unknown error')}`;
                 }
             } catch (err) {
                 resultBox.style.background = 'rgba(255, 69, 58, 0.12)';
                 resultBox.style.border = '1px solid rgba(255, 69, 58, 0.4)';
                 resultBox.style.color = '#ff6b64';
-                resultBox.innerHTML = `<strong>&#9888; İstek Hatası:</strong> ${escapeHtml(err.message)}`;
+                resultBox.innerHTML = `<strong>&#9888; Request Error:</strong> ${escapeHtml(err.message)}`;
             } finally {
                 btn.disabled = false;
                 icon.innerText = '⚡';
@@ -13587,13 +13681,13 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 });
                 const data = await res.json();
                 if (res.ok) {
-                    showNotice('Başarılı', 'LLM ve Analist Kuyruğu ayarları başarıyla kaydedildi.', '<span style="font-size:38px; color:#4cd964;">&#10004;</span>');
+                    showNotice('Success', 'LLM and Analyst Queue settings saved successfully.', '<span style="font-size:38px; color:#4cd964;">&#10004;</span>');
                     fetchLLMSettings();
                 } else {
-                    showNotice('Hata', data.error || 'Ayarlar kaydedilemedi.');
+                    showNotice('Error', data.error || 'Failed to save settings.');
                 }
             } catch (err) {
-                showNotice('Hata', 'Sunucu bağlantı hatası: ' + err.message);
+                showNotice('Error', 'Server connection error: ' + err.message);
             }
         }
 
@@ -13608,7 +13702,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const pillEl = document.getElementById('llmRatePill');
 
             if (rpmEl) {
-                rpmEl.innerText = `${status.current_rpm} / ${status.max_rpm} RPM (%${status.rpm_usage_percent})`;
+                rpmEl.innerText = `${status.current_rpm} / ${status.max_rpm} RPM (${status.rpm_usage_percent}%)`;
                 rpmEl.style.color = (status.rpm_usage_percent > 80) ? '#ff453a' : (status.rpm_usage_percent > 50 ? '#ff9500' : 'var(--accent-cyan)');
             }
             if (concEl) concEl.innerText = `${status.active_requests} / ${status.max_concurrency}`;
@@ -13616,17 +13710,17 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             if (totalEl) totalEl.innerText = status.total_requests || 0;
             if (pillEl) {
                 if (status.active_requests > 0) {
-                    pillEl.innerHTML = `● İstek İşleniyor (${status.active_requests})`;
+                    pillEl.innerHTML = `● Processing Request (${status.active_requests})`;
                     pillEl.style.color = 'var(--accent-cyan)';
                     pillEl.style.borderColor = 'rgba(0,229,255,0.4)';
                     pillEl.style.background = 'rgba(0,229,255,0.15)';
                 } else if (status.current_rpm >= status.max_rpm) {
-                    pillEl.innerHTML = `⏸ Kota Sınırında (Frenleniyor)`;
+                    pillEl.innerHTML = `⏸ At Quota Limit (Throttling)`;
                     pillEl.style.color = '#ff9500';
                     pillEl.style.borderColor = 'rgba(255,149,0,0.4)';
                     pillEl.style.background = 'rgba(255,149,0,0.15)';
                 } else {
-                    pillEl.innerHTML = `● Kota Koruma Aktif (${status.max_rpm} RPM)`;
+                    pillEl.innerHTML = `● Quota Protection Active (${status.max_rpm} RPM)`;
                     pillEl.style.color = '#4cd964';
                     pillEl.style.borderColor = 'rgba(76,217,100,0.3)';
                     pillEl.style.background = 'rgba(76,217,100,0.15)';
@@ -13685,11 +13779,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     currentAssetBriefings[activeModalAsset.id] = data;
                     renderModalBriefing(data);
                 } else {
-                    showNotice('Hata', data.error || 'Brifing üretilemedi.');
+                    showNotice('Error', data.error || 'Failed to generate briefing.');
                     emptyBox.style.display = 'block';
                 }
             } catch (err) {
-                showNotice('Hata', 'Brifing üretilirken bağlantı hatası oluştu: ' + err.message);
+                showNotice('Error', 'Connection error while generating briefing: ' + err.message);
                 emptyBox.style.display = 'block';
             } finally {
                 loadBox.style.display = 'none';
@@ -13707,14 +13801,14 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             if (Array.isArray(steps) && steps.length > 0) {
                 roadmapEl.innerHTML = '<ol style="margin: 0; padding-left: 20px;">' + steps.map(s => `<li style="margin-bottom: 4px;">${escapeHtml(s)}</li>`).join('') + '</ol>';
             } else {
-                roadmapEl.innerText = typeof steps === 'string' ? steps : 'Spesifik aksiyon adımı belirtilmedi.';
+                roadmapEl.innerText = typeof steps === 'string' ? steps : 'No specific action step specified.';
             }
 
-            // Mühür & İzlenebilirlik
+            // Seal & Traceability
             const seal = data.traceability || {};
             document.getElementById('sealTraceId').innerText = seal.trace_id || '-';
             document.getElementById('sealFingerprint').innerText = seal.raw_fingerprint || '';
-            document.getElementById('sealMeta').innerText = `${seal.provider || 'Motor'} (${seal.model || '-'}) | ${seal.generated_at || '-'}`;
+            document.getElementById('sealMeta').innerText = `${seal.provider || 'Engine'} (${seal.model || '-'}) | ${seal.generated_at || '-'}`;
 
             document.getElementById('llmContentBox').style.display = 'block';
             document.getElementById('llmEmptyBox').style.display = 'none';
@@ -13722,14 +13816,14 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         /* ---------------------------------------------------- */
-        /* Detay Modalı                                         */
+        /* Detail Modal                                         */
         /* ---------------------------------------------------- */
         function renderAiAnalystNote(note) {
-            document.getElementById('mAiCommentaryText').innerText = note.commentary || 'Belirsiz bulgu için analist notu üretildi.';
-            document.getElementById('mAiRecommendationText').innerText = note.recommendation || 'Ağ analisti tarafından manuel paket incelemesi önerilir.';
-            const src = note.source || 'Deterministik Analiz Motoru';
+            document.getElementById('mAiCommentaryText').innerText = note.commentary || 'Analyst note generated for uncertain finding.';
+            document.getElementById('mAiRecommendationText').innerText = note.recommendation || 'Manual packet inspection by a network analyst is recommended.';
+            const src = note.source || 'Deterministic Analysis Engine';
             const timeStr = note.analyzed_at || '';
-            document.getElementById('mAiSourceMeta').innerText = `Kaynak: ${src}${timeStr ? ' | ' + timeStr : ''}`;
+            document.getElementById('mAiSourceMeta').innerText = `Source: ${src}${timeStr ? ' | ' + timeStr : ''}`;
 
             document.getElementById('mAiCommentaryBox').style.display = 'block';
             document.getElementById('llmLoadingBox').style.display = 'none';
@@ -13763,11 +13857,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     renderAiAnalystNote(data.note);
                 } else {
                     loadingBox.style.display = 'none';
-                    showNotice('Bilgi', data.error || 'AI analist notu alınamadı.');
+                    showNotice('Info', data.error || 'Failed to retrieve AI analyst note.');
                 }
             } catch (err) {
                 loadingBox.style.display = 'none';
-                console.error('AI analist notu getirme hatası:', err);
+                console.error('Error fetching AI analyst note:', err);
             }
         }
 
@@ -13777,7 +13871,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         /* ---------------------------------------------------- */
-        /* Açıklanabilir Skorlama & En Zayıf Halka Kırılımı      */
+        /* Explainable Scoring & Weakest Link Breakdown         */
         /* ---------------------------------------------------- */
         function generateDefaultScoreBreakdown(asset) {
             let existing = asset.score_breakdown;
@@ -13789,13 +13883,13 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 const exTot = parseFloat(existing.total_risk != null ? existing.total_risk : asset.risk_score) || 0;
                 const isValid = (Math.round(cSum) === Math.round(exTot)) || (cSum > 100 && Math.round(exTot) === 100);
                 if (isValid) {
-                    if (cSum > 100 && (!existing.formula || !existing.formula.includes('Tavan'))) {
+                    if (cSum > 100 && (!existing.formula || (!existing.formula.includes('Cap') && !existing.formula.includes('Tavan')))) {
                         const parts = (existing.components || []).map((c, i) => {
                             const tag = (c.title || '').split(' ')[0] || 'Risk';
                             const pts = Math.round(c.risk_points || 0);
                             return `${tag} (${i === 0 ? pts : '+' + pts})`;
                         });
-                        existing.formula = `${parts.join(' + ')} = ${Math.round(cSum)} → 100 Risk Skoru (Tavan Sınırı)`;
+                        existing.formula = `${parts.join(' + ')} = ${Math.round(cSum)} → 100 Risk Score (Cap Limit)`;
                     }
                     return existing;
                 }
@@ -13809,282 +13903,282 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const risk = asset.risk_score != null ? parseFloat(asset.risk_score) : 50;
             const isOps = Boolean(asset.is_operational || (port === 53 || port === 123) || actSrv.includes('dns') || tlsVer.includes('dns') || actSrv.includes('ntp'));
 
-            // 1. Operasyonel Altyapı
+            // 1. Operational Infrastructure
             if (isOps) {
                 return {
                     total_risk: risk,
                     weakest_link_detected: false,
-                    weakest_link_summary: 'Operasyonel altyapı protokolü (kullanıcı verisi taşımaz, HNDL riski içermez).',
-                    formula: `Operasyonel Altyapı Temel Riski = ${Math.round(risk)} Risk Skoru`,
+                    weakest_link_summary: 'Operational infrastructure protocol (carries no user data, poses no HNDL risk).',
+                    formula: `Operational Infrastructure Base Risk = ${Math.round(risk)} Risk Score`,
                     components: [
                         {
                             id: 'operational_base',
-                            title: 'Altyapı Protokolü (DNS/NTP)',
-                            category: 'Operasyonel Ağ',
+                            title: 'Infrastructure Protocol (DNS/NTP)',
+                            category: 'Operational Network',
                             value: `${asset.actual_service || 'DNS'} (Port ${port || 53})`,
                             risk_points: risk,
                             status: 'SECURE',
-                            status_label: 'HNDL Riski Yok',
-                            explanation: 'Kullanıcı verisi içermeyen operasyonel ağ protokolü; asimetrik oturum anahtarı tutmadığından kuantum HNDL tehdidi bulunmamaktadır.'
+                            status_label: 'No HNDL Risk',
+                            explanation: 'Operational network protocol carrying no user data; since it does not hold asymmetric session keys, there is no quantum HNDL threat.'
                         }
                     ]
                 };
             }
 
-            // 2. Port Uyuşmazlığı / Anomali (Örn: Port 53 üzerinde HTTP veya Port 784 üzerinde DNS yanıtı)
-            if (dpiSig.includes('uyuşmazlik') || dpiSig.includes('uyusmazlik') || sevLbl.includes('uyuşmazlık') || sevLbl.includes('uyusmazlik')) {
+            // 2. Port Mismatch / Anomaly (e.g., HTTP on Port 53 or DNS response on Port 784)
+            if (dpiSig.includes('mismatch') || dpiSig.includes('uyusmazlik') || sevLbl.includes('mismatch') || sevLbl.includes('uyusmazlik')) {
                 return {
                     total_risk: 70,
                     weakest_link_detected: true,
-                    weakest_link_summary: `Zayıf Halka: Port ${port} beklenmeyen servis yanıtı verdi. Şüpheli tünel veya arka kapı riski.`,
-                    formula: 'Port Uyuşmazlığı (40) + Kripto Belirsizliği (+30) = 70 Risk Skoru',
+                    weakest_link_summary: `Weakest Link: Port ${port} returned an unexpected service response. Suspicious tunnel or backdoor risk.`,
+                    formula: 'Port Mismatch (40) + Crypto Uncertainty (+30) = 70 Risk Score',
                     components: [
                         {
                             id: 'port_mismatch',
-                            title: 'Protokol & Port Uyuşmazlığı',
-                            category: 'Anomali Tespiti',
-                            value: `Port ${port} Servis Uyuşmazlığı`,
+                            title: 'Protocol & Port Mismatch',
+                            category: 'Anomaly Detection',
+                            value: `Port ${port} Service Mismatch`,
                             risk_points: 40,
                             status: 'DANGER',
-                            status_label: 'Anormal Ağ Davranışı',
-                            explanation: 'Standart dışı port kullanımı yetkisiz tünelleme, gölge BT veya güvenlik kontrollerini atlatma girişimini işaret edebilir.'
+                            status_label: 'Abnormal Network Behavior',
+                            explanation: 'Non-standard port usage may indicate unauthorized tunneling, shadow IT, or an attempt to bypass security controls.'
                         },
                         {
                             id: 'tunnel_risk',
-                            title: 'Doğrulanamayan Kriptografik Yapı',
-                            category: 'Tescilli Tünel',
-                            value: 'Uyuşmazlık Kaynaklı Belirsizlik',
+                            title: 'Unverifiable Cryptographic Structure',
+                            category: 'Proprietary Tunnel',
+                            value: 'Mismatch-Induced Uncertainty',
                             risk_points: 30,
                             status: 'WARNING',
-                            status_label: 'Analist İncelemesi Gerekli',
-                            explanation: 'Beklenmeyen protokol davranışı nedeniyle oturum güvenliği ve şifreleme parametreleri doğrulanamamıştır.'
+                            status_label: 'Analyst Review Required',
+                            explanation: 'Session security and encryption parameters could not be verified due to unexpected protocol behavior.'
                         }
                     ]
                 };
             }
 
-            // 3. HTTP Düz Metin
-            if (actSrv.includes('http') || tlsVer.includes('şifresiz') || tlsVer.includes('sifresiz') || port === 80 || port === 8080 || port === 8096) {
+            // 3. HTTP Cleartext
+            if (actSrv.includes('http') || tlsVer.includes('unencrypted') || tlsVer.includes('cleartext') || tlsVer.includes('plaintext') || tlsVer.includes('sifresiz') || port === 80 || port === 8080 || port === 8096) {
                 return {
                     total_risk: 95,
                     weakest_link_detected: true,
-                    weakest_link_summary: `Zayıf Halka: Şifresiz Düz Metin İletim (${asset.actual_service || 'HTTP'}). Ağ trafiği tamamen açık akmaktadır.`,
-                    formula: 'Şifresiz İletim (55) + Kimlik Doğrulama Yok (+30) + MitM Korumasızlığı (+10) = 95 Risk Skoru',
+                    weakest_link_summary: `Weakest Link: Unencrypted Cleartext Transmission (${asset.actual_service || 'HTTP'}). Network traffic flows completely unencrypted.`,
+                    formula: 'Unencrypted Transport (55) + No Authentication (+30) + MitM Exposure (+10) = 95 Risk Score',
                     components: [
                         {
                             id: 'cleartext_transport',
-                            title: 'Taşıma Katmanı (Açık Düz Metin)',
-                            category: 'Cleartext / Dinleme',
-                            value: 'Şifresiz HTTP/1.1 (0-bit)',
+                            title: 'Transport Layer (Cleartext)',
+                            category: 'Cleartext / Eavesdropping',
+                            value: 'Unencrypted HTTP/1.1 (0-bit)',
                             risk_points: 55,
                             status: 'DANGER',
-                            status_label: 'Kritik Şifresiz İletim',
-                            explanation: 'Ağ trafiğinde hiçbir kriptografik koruma yoktur. Veriler düz metin olarak dinlenebilir.'
+                            status_label: 'Critical Cleartext Transport',
+                            explanation: 'There is no cryptographic protection on the network traffic. Data can be eavesdropped in plaintext.'
                         },
                         {
                             id: 'no_identity',
-                            title: 'Kimlik Doğrulama / Sertifika',
-                            category: 'PKI / Sahtecilik',
-                            value: 'Sertifika Yok',
+                            title: 'Authentication / Certificate',
+                            category: 'PKI / Spoofing',
+                            value: 'No Certificate',
                             risk_points: 30,
                             status: 'DANGER',
-                            status_label: 'Sertifikasız Servis',
-                            explanation: 'Sunucu kimliği doğrulanamaz; DNS zehirleme veya ARP sahteciliği ile araya girilebilir.'
+                            status_label: 'Uncertified Service',
+                            explanation: 'Server identity cannot be verified; susceptible to interception via DNS poisoning or ARP spoofing.'
                         },
                         {
                             id: 'mitm_vulnerability',
-                            title: 'Bütünlük & MitM Savunmasızlığı',
-                            category: 'Aktif Müdahale',
-                            value: 'Bütünlük Koruması Yok',
+                            title: 'Integrity & MitM Exposure',
+                            category: 'Active Tampering',
+                            value: 'No Integrity Protection',
                             risk_points: 10,
                             status: 'DANGER',
-                            status_label: 'Aktif Müdahaleye Açık',
-                            explanation: 'İçerik aradaki adam saldırılarıyla değiştirilebilir ve enjeksiyon yapılabilir.'
+                            status_label: 'Open to Active Tampering',
+                            explanation: 'Content can be modified and injected via man-in-the-middle attacks.'
                         }
                     ]
                 };
             }
 
-            // 4. SSH Servisi
+            // 4. SSH Service
             if (actSrv.includes('ssh') || tlsVer.includes('ssh') || port === 22) {
                 return {
                     total_risk: 75,
                     weakest_link_detected: true,
-                    weakest_link_summary: 'Zayıf Halka: SSH-2.0 klasik anahtar değişimi (Diffie-Hellman / ECDH) Shor algoritmasıyla kuantum bilgisayarlar karşısında savunmasızdır.',
-                    formula: 'SSH KEX (35) + HostKey (+38) + Simetrik (+2) = 75 Risk Skoru',
+                    weakest_link_summary: "Weakest Link: SSH-2.0 classical key exchange (Diffie-Hellman / ECDH) is vulnerable to quantum computers via Shor's algorithm.",
+                    formula: 'SSH KEX (35) + HostKey (+38) + Symmetric (+2) = 75 Risk Score',
                     components: [
                         {
                             id: 'ssh_kex',
-                            title: 'SSH Anahtar Değişimi (KEX)',
-                            category: 'HNDL (Oturum Deşifre)',
-                            value: 'Diffie-Hellman / ECDH (Klasik)',
+                            title: 'SSH Key Exchange (KEX)',
+                            category: 'HNDL (Session Decryption)',
+                            value: 'Diffie-Hellman / ECDH (Classical)',
                             risk_points: 35,
                             status: 'DANGER',
-                            status_label: 'Shor ile Kırılgan (HNDL)',
-                            explanation: 'SSH el sıkışması klasik Diffie-Hellman veya ECDH kullanmaktadır. Kaydedilen SSH oturumları kuantum bilgisayarla çözülebilir.'
+                            status_label: 'Vulnerable to Shor (HNDL)',
+                            explanation: 'The SSH handshake uses classical Diffie-Hellman or ECDH. Recorded SSH sessions can be decrypted by a quantum computer.'
                         },
                         {
                             id: 'ssh_hostkey',
-                            title: 'SSH Sunucu Kimlik Doğrulama (HostKey)',
-                            category: 'Shor (Sunucu Taklidi)',
-                            value: 'Klasik HostKey (RSA/ECDSA)',
+                            title: 'SSH Server Authentication (HostKey)',
+                            category: 'Shor (Server Impersonation)',
+                            value: 'Classical HostKey (RSA/ECDSA)',
                             risk_points: 38,
                             status: 'DANGER',
-                            status_label: 'Kuantum Kırılgan HostKey',
-                            explanation: 'SSH host anahtarı klasik RSA veya ECDSA kullanmakta olup Shor algoritması ile sahtesi üretilebilir.'
+                            status_label: 'Quantum-Vulnerable HostKey',
+                            explanation: "The SSH host key uses classical RSA or ECDSA and can be forged using Shor's algorithm."
                         },
                         {
                             id: 'ssh_sym',
-                            title: 'Simetrik Tünel Şifreleme',
-                            category: 'Grover (Veri Gizliliği)',
+                            title: 'Symmetric Tunnel Encryption',
+                            category: 'Grover (Data Confidentiality)',
                             value: 'ChaCha20-Poly1305 / AES-256-CTR',
                             risk_points: 2,
                             status: 'SECURE',
-                            status_label: 'Grover Dirençli (256-bit)',
-                            explanation: '256-bit simetrik tünel şifrelemesi kuantum Grover saldırılarına karşı yeterli güvenlik uzayı sunar.'
+                            status_label: 'Grover-Resistant (256-bit)',
+                            explanation: '256-bit symmetric tunnel encryption provides sufficient security margin against quantum Grover attacks.'
                         }
                     ]
                 };
             }
 
-            // 5. Bilinmeyen İkili Akış / Analist Kuyruğu
-            if (asset.classification === 'UNCERTAIN_REVIEW' || asset.analyst_queue || actSrv.includes('bilinmeyen')) {
+            // 5. Unknown Binary Stream / Analyst Queue
+            if (asset.classification === 'UNCERTAIN_REVIEW' || asset.analyst_queue || actSrv.includes('unknown') || actSrv.includes('bilinmeyen')) {
                 return {
                     total_risk: 50,
                     weakest_link_detected: true,
-                    weakest_link_summary: `Zayıf Halka: Port ${port} üzerinde tanınmayan ikili akış. Kriptografik yapı doğrulanamadı (Analist Kuyruğuna Sevk Edildi).`,
-                    formula: 'Tanınmayan Protokol (25) + Şifreleme Belirsizliği (+25) = 50 Risk Skoru',
+                    weakest_link_summary: `Weakest Link: Unrecognized binary stream on Port ${port}. Cryptographic structure could not be verified (Routed to Analyst Queue).`,
+                    formula: 'Unrecognized Protocol (25) + Encryption Uncertainty (+25) = 50 Risk Score',
                     components: [
                         {
                             id: 'unknown_dpi',
-                            title: 'Protokol Tanıma (DPI Analizi)',
-                            category: 'Bilinmeyen İkili Akış',
-                            value: `Tanınmayan Akış (Port ${port})`,
+                            title: 'Protocol Identification (DPI Analysis)',
+                            category: 'Unknown Binary Stream',
+                            value: `Unrecognized Stream (Port ${port})`,
                             risk_points: 25,
                             status: 'WARNING',
-                            status_label: 'DPI İmzası Eşleşmedi',
-                            explanation: 'Gelen bayt akışı bilinen kurumsal protokolle eşleşmemiştir; tescilli IoT veya özel uygulama protokolü olabilir.'
+                            status_label: 'No DPI Signature Match',
+                            explanation: 'Incoming byte stream did not match any known enterprise protocol; may be proprietary IoT or a custom application protocol.'
                         },
                         {
                             id: 'crypto_uncertainty',
-                            title: 'Kriptografik Durum & Tünel Riski',
-                            category: 'Belirsiz Şifreleme',
-                            value: 'Doğrulanamayan Kripto',
+                            title: 'Cryptographic Status & Tunnel Risk',
+                            category: 'Uncertain Encryption',
+                            value: 'Unverifiable Crypto',
                             risk_points: 25,
                             status: 'WARNING',
-                            status_label: 'Analist İncelemesi Gerektirir',
-                            explanation: 'Şifrelemenin varlığı ve algoritma türü doğrulanamadığı için analist incelemesi gereklidir.'
+                            status_label: 'Requires Analyst Review',
+                            explanation: 'Analyst inspection is required because the presence of encryption and algorithm type could not be verified.'
                         }
                     ]
                 };
             }
 
-            // 6. Standart TLS El Sıkışması Kontrolü
+            // 6. Standard TLS Handshake Check
             const cipherLower = (asset.cipher_name || '').toLowerCase();
             const isTls = tlsVer.includes('tls') || cipherLower.includes('tls') || cipherLower.includes('aes') || cipherLower.includes('chacha') || port === 443 || port === 8443;
             if (!isTls) {
-                // 7. Diğer Kurumsal Protokoller (SMB, SQL, Redis vb.)
+                // 7. Other Enterprise Protocols (SMB, SQL, Redis, etc.)
                 const p1 = Math.round(risk * 0.6);
                 const p2 = Math.round(risk) - p1;
                 return {
                     total_risk: risk,
                     weakest_link_detected: true,
-                    weakest_link_summary: `Zayıf Halka: ${asset.actual_service || 'Protokol'} akışında bağımsız TLS 1.3 / PQC şifreleme katmanı bulunmamaktadır.`,
-                    formula: `Taşıma Şifreleme Eksikliği (${p1}) + Kimlik Katmanı Kırılganlığı (+${p2}) = ${Math.round(risk)} Risk Skoru`,
+                    weakest_link_summary: `Weakest Link: No independent TLS 1.3 / PQC encryption layer detected in the ${asset.actual_service || 'Protocol'} stream.`,
+                    formula: `Missing Transport Encryption (${p1}) + Identity Layer Vulnerability (+${p2}) = ${Math.round(risk)} Risk Score`,
                     components: [
                         {
                             id: 'native_transport',
-                            title: 'Taşıma Katmanı Güvenliği',
-                            category: 'Yerel Protokol',
-                            value: `${asset.actual_service || 'Yerel'} Akışı`,
+                            title: 'Transport Layer Security',
+                            category: 'Native Protocol',
+                            value: `${asset.actual_service || 'Native'} Stream`,
                             risk_points: p1,
                             status: 'DANGER',
-                            status_label: 'TLS Katmanı Yok',
-                            explanation: 'Servis bağımsız TLS 1.3 taşıma şifrelemesi içermemektedir.'
+                            status_label: 'No TLS Layer',
+                            explanation: 'The service does not include independent TLS 1.3 transport encryption.'
                         },
                         {
                             id: 'native_auth',
-                            title: 'Kimlik Doğrulama & Bütünlük',
-                            category: 'Oturum Güvenliği',
-                            value: 'Yerel Güvenlik Modeli',
+                            title: 'Authentication & Integrity',
+                            category: 'Session Security',
+                            value: 'Native Security Model',
                             risk_points: p2,
                             status: 'WARNING',
-                            status_label: 'Kuantum Dirençsiz',
-                            explanation: 'Oturum ve kimlik doğrulama mekanizması post-kuantum kriptografik güvenceye sahip değildir.'
+                            status_label: 'Not Quantum-Resistant',
+                            explanation: 'The session and authentication mechanism lacks post-quantum cryptographic assurance.'
                         }
                     ]
                 };
             }
 
             const kex = (asset.kex_status || '').toLowerCase();
-            const hasPqcKex = kex.includes('ml-kem') || kex.includes('mlkem') || kex.includes('fips 203') || kex.includes('kuantum dirençli');
+            const hasPqcKex = kex.includes('ml-kem') || kex.includes('mlkem') || kex.includes('fips 203') || kex.includes('quantum resistant') || kex.includes('quantum-resistant');
             const pubKey = ((asset.pub_key_type || '') + ' ' + (asset.pub_key_desc || '')).toLowerCase();
             const hasPqcCert = pubKey.includes('ml-dsa') || pubKey.includes('mldsa') || pubKey.includes('slh-dsa') || pubKey.includes('fips 204') || pubKey.includes('falcon') || pubKey.includes('sphincs');
             const cipher = (asset.cipher_name || '').toLowerCase();
             const secBits = (asset.secret_bits !== undefined && asset.secret_bits !== null && asset.secret_bits !== '') ? parseInt(asset.secret_bits, 10) : 128;
             const fallback = Boolean(asset.fallback_detected);
             const fallbackVersion = asset.fallback_version || (fallback ? 'TLS 1.2' : null);
-            const fallbackCipher = asset.fallback_cipher || 'TLS Destekli';
+            const fallbackCipher = asset.fallback_cipher || 'TLS Supported';
             const fallbackScsv = asset.fallback_scsv !== false;
 
             // 6.1 KEX
             let kexRisk = hasPqcKex ? 0 : 30;
-            if (kex.includes('statik') || kex.includes('rsa')) kexRisk = 40;
+            if (kex.includes('static') || kex.includes('statik') || kex.includes('rsa')) kexRisk = 40;
 
-            // 6.2 Sertifika
+            // 6.2 Certificate
             let certRisk = 30;
-            let certExp = 'Klasik açık anahtarlar Shor algoritması karşısında kırılgandır.';
-            let certStatusLabel = 'Shor Algoritmasına Açık';
+            let certExp = "Classical public keys are vulnerable to Shor's algorithm.";
+            let certStatusLabel = "Vulnerable to Shor's Algorithm";
             if (hasPqcCert) {
                 certRisk = 0;
-                certStatusLabel = 'Kuantum Güvenli İmza (FIPS 204)';
-                certExp = 'PQC dijital imza sayesinde sahte sertifika üretilemez.';
+                certStatusLabel = 'Quantum-Safe Signature (FIPS 204)';
+                certExp = 'PQC digital signatures prevent certificate forgery.';
             } else if (pubKey.includes('ec') || pubKey.includes('elliptic') || pubKey.includes('ecdsa') || pubKey.includes('ed25519')) {
                 certRisk = 35;
-                certStatusLabel = 'Düşük Shor Maliyeti (ECC ~2.3k Kubit)';
-                certExp = "ECC (P-256/P-384) Shor algoritmasının ECDLP çözümüyle sadece ~2.330 mantıksal kubit ile çözülebilir. Kuantum saldırı maliyeti RSA'dan belirgin şekilde daha düşüktür.";
+                certStatusLabel = 'Low Shor Cost (ECC ~2.3k Qubits)';
+                certExp = "ECC (P-256/P-384) can be broken via Shor's ECDLP solver with only ~2,330 logical qubits. The quantum attack cost is significantly lower than RSA.";
             } else if (pubKey.includes('rsa')) {
                 const keySizeMatch = pubKey.match(/[0-9]+/);
                 const keySize = keySizeMatch ? parseInt(keySizeMatch[0], 10) : 2048;
                 if (keySize < 2048) {
                     certRisk = 45;
-                    certStatusLabel = 'Klasik Güvensiz (RSA < 2048)';
-                    certExp = `RSA-${keySize} klasik bilgisayarlarla dahi kırılabilir; derhal yenilenmelidir.`;
+                    certStatusLabel = 'Classically Insecure (RSA < 2048)';
+                    certExp = `RSA-${keySize} can be broken even by classical computers; must be replaced immediately.`;
                 } else if (keySize >= 3072) {
                     certRisk = 20;
-                    certStatusLabel = 'Yüksek Shor Maliyeti (RSA 3072/4096)';
-                    certExp = `RSA-${keySize} teorik olarak kırılgandır; ancak kırmak için ~6.144 - 8.192+ kubit gerektirdiğinden saldırı maliyeti ECC'ye göre çok daha yüksektir.`;
+                    certStatusLabel = 'Higher Shor Cost (RSA 3072/4096)';
+                    certExp = `RSA-${keySize} is theoretically vulnerable, but requires ~6,144 - 8,192+ qubits to break, making its attack cost much higher than ECC.`;
                 } else {
                     certRisk = 30;
-                    certStatusLabel = 'Shor Kırılgan (RSA-2048 ~4k Kubit)';
-                    certExp = 'RSA-2048 Shor algoritmasıyla yaklaşık 4.096 mantıksal kubit ile asal çarpanlarına ayrılabilir.';
+                    certStatusLabel = 'Shor-Vulnerable (RSA-2048 ~4k Qubits)';
+                    certExp = "RSA-2048 can be factored by Shor's algorithm using approximately 4,096 logical qubits.";
                 }
             }
 
-            // 6.3 Simetrik Şifreleme
+            // 6.3 Symmetric Encryption
             const isNullCipher = cipher.includes('null') || cipher.includes('none') || cipher.includes('plain') || secBits === 0;
             let symRisk = 15;
-            let symStatusLabel = 'Kuantum Zayıf (64-bit Efektif)';
-            let symExp = 'AES-128 Grover algoritması ile 64-bit seviyesine inerek kuantum çağında zayıflar.';
+            let symStatusLabel = 'Quantum-Weak (64-bit Effective)';
+            let symExp = "AES-128 drops to 64-bit effective strength under Grover's algorithm, weakening in the quantum era.";
             if (isNullCipher) {
                 symRisk = 50;
-                symStatusLabel = 'Şifreleme Yok (Düz Metin 0-bit)';
-                symExp = 'DİKKAT: Trafik şifresiz düz metin olarak iletilmektedir; acil güvenlik zafiyetidir.';
+                symStatusLabel = 'No Encryption (Cleartext 0-bit)';
+                symExp = 'WARNING: Traffic is transmitted in unencrypted cleartext; critical security vulnerability.';
             } else if (cipher.includes('rc4') || cipher.includes('3des') || cipher.includes('des') || cipher.includes('md5') || cipher.includes('sha1')) {
                 symRisk = 40;
-                symStatusLabel = 'Klasik Kırılmış (RC4/3DES)';
-                symExp = `${asset.cipher_name || cipher} klasik bilgisayarlarla kırılmış zafiyetler içermektedir.`;
+                symStatusLabel = 'Classically Broken (RC4/3DES)';
+                symExp = `${asset.cipher_name || cipher} contains vulnerabilities already broken by classical computers.`;
             } else if (secBits >= 256) {
                 symRisk = 2;
-                symStatusLabel = 'Grover Dirençli (128-bit Efektif)';
-                symExp = 'AES-256 / ChaCha20 Grover algoritması uygulandıktan sonra dahi 128-bit kaba kuvvet direnci sunar.';
+                symStatusLabel = 'Grover-Resistant (128-bit Effective)';
+                symExp = "AES-256 / ChaCha20 maintains 128-bit brute-force resistance even after applying Grover's algorithm.";
             }
 
             // 6.4 Fallback
             let fallbackRisk = 0;
-            let fallbackExp = 'Eski protokoller kapatılmış olup downgrade saldırıları engellenmiştir.';
-            let fallbackStatusLabel = 'Geri Çekilme Korumalı';
-            let fallbackDesc = 'Yalnızca TLS 1.3 Zorunlu';
+            let fallbackExp = 'Legacy protocols are disabled and downgrade attacks are prevented.';
+            let fallbackStatusLabel = 'Fallback Protected';
+            let fallbackDesc = 'TLS 1.3 Only Enforced';
             if (fallback) {
                 const is10 = (fallbackVersion || '').includes('1.0') || ((fallbackVersion || '').includes('v1') && !(fallbackVersion || '').includes('1.2') && !(fallbackVersion || '').includes('1.1'));
                 const is11 = (fallbackVersion || '').includes('1.1');
@@ -14093,41 +14187,41 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 const scsvDiscount = is10 ? 25 : (is11 ? 20 : 15);
                 if (fallbackScsv) {
                     fallbackRisk = baseFall - scsvDiscount;
-                    fallbackDesc = `${protoTitle} İzin Veriliyor (${fallbackCipher}) [RFC 7507 SCSV Korumalı (-${scsvDiscount} İndirim)]`;
-                    fallbackStatusLabel = `Fallback Destekli (${protoTitle}) [SCSV Aktif]`;
-                    fallbackExp = `Sunucu eski istemciler için ${protoTitle} kabul etmektedir; ancak RFC 7507 SCSV koruması aktif olduğundan aktif downgrade engellenir (-${scsvDiscount} risk indirimi).`;
+                    fallbackDesc = `${protoTitle} Allowed (${fallbackCipher}) [RFC 7507 SCSV Protected (-${scsvDiscount} Reduction)]`;
+                    fallbackStatusLabel = `Fallback Supported (${protoTitle}) [SCSV Active]`;
+                    fallbackExp = `Server accepts ${protoTitle} for legacy clients; however, RFC 7507 SCSV protection is active, preventing active downgrade attacks (-${scsvDiscount} risk reduction).`;
                 } else {
                     const scsvPen = 10;
                     fallbackRisk = baseFall + scsvPen;
-                    fallbackDesc = `${protoTitle} İzin Veriliyor (${fallbackCipher}) [SCSV YOK (+10 Ceza)]`;
-                    fallbackStatusLabel = `Zayıf Halka (${protoTitle}) + SCSV Eksik`;
-                    fallbackExp = `Sunucu ${protoTitle} kabul ettiği için saldırgan bağlantıyı düşürerek PQC KEX korumasını baypas edebilir (${fallbackCipher}). DİKKAT: TLS_FALLBACK_SCSV tespit edilmedi (+10 ceza puanı uygulandı).`;
+                    fallbackDesc = `${protoTitle} Allowed (${fallbackCipher}) [NO SCSV (+10 Penalty)]`;
+                    fallbackStatusLabel = `Weakest Link (${protoTitle}) + Missing SCSV`;
+                    fallbackExp = `Because the server accepts ${protoTitle}, an attacker can downgrade the connection to bypass PQC KEX protection (${fallbackCipher}). WARNING: TLS_FALLBACK_SCSV not detected (+10 penalty points applied).`;
                 }
             }
 
             const rawSum = kexRisk + certRisk + symRisk + fallbackRisk;
             let totalRisk = Math.min(100, Math.max(0, rawSum));
-            let formulaStr = `KEX (${kexRisk}) + Sertifika (+${certRisk}) + Simetrik (+${symRisk}) + Fallback (+${fallbackRisk}) = ${totalRisk} Risk Skoru`;
+            let formulaStr = `KEX (${kexRisk}) + Certificate (+${certRisk}) + Symmetric (+${symRisk}) + Fallback (+${fallbackRisk}) = ${totalRisk} Risk Score`;
             if (rawSum > 100) {
-                formulaStr = `KEX (${kexRisk}) + Sertifika (+${certRisk}) + Simetrik (+${symRisk}) + Fallback (+${fallbackRisk}) = ${rawSum} → 100 Risk Skoru (Tavan Sınırı)`;
+                formulaStr = `KEX (${kexRisk}) + Certificate (+${certRisk}) + Symmetric (+${symRisk}) + Fallback (+${fallbackRisk}) = ${rawSum} → 100 Risk Score (Cap Limit)`;
             }
 
             const weakestDetected = fallback || (!hasPqcCert && !asset.is_operational) || (!hasPqcKex && !asset.is_operational) || isNullCipher;
-            let weakestSummary = 'Tüm kriptografik bileşenler kuantum sonrası standartlara uygundur.';
+            let weakestSummary = 'All cryptographic components comply with post-quantum standards.';
             if (isNullCipher) {
-                weakestSummary = 'Zayıf Halka: Şifreleme Yok / Düz Metin (0-bit). Ağ trafiği hiçbir şifreleme olmadan iletilmektedir.';
+                weakestSummary = 'Weakest Link: No Encryption / Cleartext (0-bit). Network traffic is transmitted without any encryption.';
             } else if (fallback) {
                 if (fallbackScsv) {
-                    weakestSummary = `Zayıf Halka: ${fallbackVersion || 'TLS 1.2'} Fallback destekleniyor; ancak RFC 7507 SCSV ile aktif downgrade engellenmiştir.`;
+                    weakestSummary = `Weakest Link: ${fallbackVersion || 'TLS 1.2'} Fallback is supported; however, active downgrade is blocked via RFC 7507 SCSV.`;
                 } else {
-                    weakestSummary = `Zayıf Halka: ${fallbackVersion || 'TLS 1.2'} Fallback (${fallbackCipher}) izin veriliyor ve SCSV koruması YOK (+10 ceza). Saldırgan el sıkışmayı düşürebilir.`;
+                    weakestSummary = `Weakest Link: ${fallbackVersion || 'TLS 1.2'} Fallback (${fallbackCipher}) is allowed with NO SCSV protection (+10 penalty). An attacker can downgrade the handshake.`;
                 }
             } else if (certRisk >= 35) {
-                weakestSummary = 'Zayıf Halka: Sunucu sertifikası ECC kullanıyor; Shor algoritması ECDLP çözümü ile (~2.330 kubit) düşük maliyetle taklit edilebilir.';
+                weakestSummary = "Weakest Link: Server certificate uses ECC; can be forged at low cost (~2,330 qubits) via Shor's ECDLP algorithm.";
             } else if (!hasPqcCert && !asset.is_operational) {
-                weakestSummary = `Zayıf Halka: Sunucu sertifikası (${asset.pub_key_desc || 'Klasik'}) klasik açık anahtar kullanıyor; Shor algoritmasıyla taklit edilebilir.`;
+                weakestSummary = `Weakest Link: Server certificate (${asset.pub_key_desc || 'Classical'}) uses a classical public key and can be forged with Shor's algorithm.`;
             } else if (!hasPqcKex && !asset.is_operational) {
-                weakestSummary = `Zayıf Halka: Klasik anahtar takası (${asset.kex_status || 'Klasik KEX'}) oturumların kaydedilip gelecekte çözülmesine (HNDL) açıktır.`;
+                weakestSummary = `Weakest Link: Classical key exchange (${asset.kex_status || 'Classical KEX'}) leaves recorded sessions exposed to future decryption (HNDL).`;
             }
 
             return {
@@ -14138,19 +14232,19 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 components: [
                     {
                         id: 'kex',
-                        title: 'Anahtar Takası (KEX / KEM)',
-                        category: 'HNDL (Oturum Gizliliği)',
-                        value: asset.kex_status || (hasPqcKex ? 'X25519MLKEM768' : 'Klasik KEX'),
+                        title: 'Key Exchange (KEX / KEM)',
+                        category: 'HNDL (Session Confidentiality)',
+                        value: asset.kex_status || (hasPqcKex ? 'X25519MLKEM768' : 'Classical KEX'),
                         risk_points: kexRisk,
                         status: hasPqcKex ? 'SECURE' : 'DANGER',
-                        status_label: hasPqcKex ? 'Kuantum Dirençli (FIPS 203)' : 'Kuantum Kırılgan (Shor/HNDL)',
-                        explanation: hasPqcKex ? 'ML-KEM ile TLS 1.3 oturum anahtarları kuantum bilgisayara karşı korunur.' : 'Klasik ECDHE kuantum bilgisayarla çözülebilir; kaydedilen oturumlar gelecekte deşifre edilebilir.'
+                        status_label: hasPqcKex ? 'Quantum-Resistant (FIPS 203)' : 'Quantum-Vulnerable (Shor/HNDL)',
+                        explanation: hasPqcKex ? 'ML-KEM protects TLS 1.3 session keys against quantum computers.' : 'Classical ECDHE can be broken by a quantum computer; recorded sessions may be decrypted in the future.'
                     },
                     {
                         id: 'cert',
-                        title: 'Sertifika & Dijital İmza (PKI)',
-                        category: 'Shor (Kimlik Doğrulama / MitM)',
-                        value: asset.pub_key_desc || (asset.pub_key_type ? `${asset.pub_key_type} ${asset.sig_algo || ''}` : 'Klasik Sertifika'),
+                        title: 'Certificate & Digital Signature (PKI)',
+                        category: 'Shor (Authentication / MitM)',
+                        value: asset.pub_key_desc || (asset.pub_key_type ? `${asset.pub_key_type} ${asset.sig_algo || ''}` : 'Classical Certificate'),
                         risk_points: certRisk,
                         status: hasPqcCert ? 'SECURE' : (certRisk >= 35 ? 'DANGER' : 'WARNING'),
                         status_label: certStatusLabel,
@@ -14158,9 +14252,9 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     },
                     {
                         id: 'symmetric',
-                        title: 'Simetrik Şifreleme (Bulk Cipher)',
-                        category: 'Grover (Veri Gizliliği)',
-                        value: `${asset.cipher_name || 'Bilinmiyor'} (${secBits} bit)`,
+                        title: 'Symmetric Encryption (Bulk Cipher)',
+                        category: 'Grover (Data Confidentiality)',
+                        value: `${asset.cipher_name || 'Unknown'} (${secBits} bit)`,
                         risk_points: symRisk,
                         status: symRisk <= 2 ? 'SECURE' : (symRisk >= 40 ? 'DANGER' : 'WARNING'),
                         status_label: symStatusLabel,
@@ -14168,8 +14262,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     },
                     {
                         id: 'fallback',
-                        title: 'Protokol & Geri Çekilme (Fallback)',
-                        category: 'Downgrade (Zayıf Halka)',
+                        title: 'Protocol & Fallback',
+                        category: 'Downgrade (Weakest Link)',
                         value: fallbackDesc,
                         risk_points: fallbackRisk,
                         status: fallback ? 'DANGER' : 'SECURE',
@@ -14189,14 +14283,14 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     <div class="score-breakdown-card" style="border-left: 3px solid #70d7ff;">
                         <div class="score-breakdown-header">
                             <div class="score-breakdown-title">
-                                <span>&#128202;</span> Operasyonel Protokol Profili
+                                <span>&#128202;</span> Operational Protocol Profile
                             </div>
                             <span class="score-breakdown-badge" style="background: rgba(10,132,255,0.15); color: #70d7ff; border: 1px solid rgba(10,132,255,0.3);">
                                 Risk: ${asset.risk_score || 15} / 100
                             </span>
                         </div>
                         <div style="font-size:12px; color: var(--text-secondary); line-height:1.5;">
-                            Bu servis operasyonel altyapı protokolü (DNS vb.) olarak sınıflandırılmıştır. Kullanıcı verisi taşımadığı ve oturum anahtarı tutmadığı için KEX/PKI kuantum HNDL risk modellemesi uygulanmaz.
+                            This service is classified as an operational infrastructure protocol (e.g., DNS). Since it carries no user data and holds no session keys, KEX/PKI quantum HNDL risk modeling is not applied.
                         </div>
                     </div>
                 `;
@@ -14209,23 +14303,23 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             let badgeColor = '#5cdb7d';
             let badgeBg = 'rgba(48, 209, 88, 0.15)';
             let badgeBorder = 'rgba(48, 209, 88, 0.3)';
-            let riskLevelText = 'DÜŞÜK RİSK (Korumalı)';
+            let riskLevelText = 'LOW RISK (Protected)';
 
             if (totalRisk > 60) {
                 badgeColor = '#ff7b72';
                 badgeBg = 'rgba(255, 69, 58, 0.15)';
                 badgeBorder = 'rgba(255, 69, 58, 0.3)';
-                riskLevelText = 'KRİTİK RİSK (Kırılgan)';
+                riskLevelText = 'CRITICAL RISK (Vulnerable)';
             } else if (totalRisk > 35) {
                 badgeColor = '#ffb340';
                 badgeBg = 'rgba(255, 159, 10, 0.15)';
                 badgeBorder = 'rgba(255, 159, 10, 0.3)';
-                riskLevelText = 'ORTA RİSK (Hibrit / Kısmi)';
+                riskLevelText = 'MEDIUM RISK (Hybrid / Partial)';
             } else if (totalRisk > 15) {
                 badgeColor = '#70d7ff';
                 badgeBg = 'rgba(10, 132, 255, 0.15)';
                 badgeBorder = 'rgba(10, 132, 255, 0.3)';
-                riskLevelText = 'DÜŞÜK-ORTA RİSK';
+                riskLevelText = 'LOW-MEDIUM RISK';
             }
 
             const bannerClass = breakdown.weakest_link_detected ? (totalRisk > 50 ? 'danger' : 'warning') : 'secure';
@@ -14250,7 +14344,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     <div class="score-comp-item ${isWeakest ? 'is-weakest' : ''}">
                         <div class="score-comp-top">
                             <span class="score-comp-name">${escapeHtml(comp.title)}</span>
-                            <span class="score-comp-pts ${ptsClass}">${comp.risk_points > 0 ? '+' : ''}${comp.risk_points} Puan</span>
+                            <span class="score-comp-pts ${ptsClass}">${comp.risk_points > 0 ? '+' : ''}${comp.risk_points} pts</span>
                         </div>
                         <div class="score-comp-val" title="${escapeHtml(comp.value)}">${escapeHtml(comp.value)}</div>
                         <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px; margin-top:2px;">
@@ -14266,7 +14360,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 <div class="score-breakdown-card">
                     <div class="score-breakdown-header">
                         <div class="score-breakdown-title">
-                            <span>&#129518;</span> Açıklanabilir Skorlama & En Zayıf Halka Analizi
+                            <span>&#129518;</span> Explainable Scoring & Weakest Link Analysis
                         </div>
                         <span class="score-breakdown-badge" style="background:${badgeBg}; color:${badgeColor}; border:1px solid ${badgeBorder};">
                             ${totalRisk} / 100 &bull; ${riskLevelText}
@@ -14275,17 +14369,17 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
                     <div class="weakest-link-banner ${bannerClass}">
                         <div style="font-weight:700; margin-bottom:4px; display:flex; align-items:center; gap:6px;">
-                            <span>${bannerIcon}</span> ${breakdown.weakest_link_detected ? 'EN ZAYIF HALKA KURALI UYARISI' : 'KUANTUM GÜVENLİK GÜVENCESİ'}
+                            <span>${bannerIcon}</span> ${breakdown.weakest_link_detected ? 'WEAKEST LINK RULE WARNING' : 'QUANTUM SECURITY ASSURANCE'}
                         </div>
                         <div style="font-size:12px;">${escapeHtml(breakdown.weakest_link_summary)}</div>
                         ${breakdown.weakest_link_detected ? `
                         <div style="margin-top:6px; font-size:11px; opacity:0.85; font-style:italic;">
-                            İlke: Bir sistemin kuantum güvenliği en güçlü bileşeniyle (ör. TLS 1.3 ML-KEM) değil, sunucunun müzakereye izin verdiği en zayıf halka (ör. TLS 1.2 Fallback veya klasik açık anahtar) üzerinden belirlenir.
+                            Principle: A system's quantum security is determined not by its strongest component (e.g., TLS 1.3 ML-KEM), but by the weakest link the server allows to be negotiated (e.g., TLS 1.2 Fallback or classical public key).
                         </div>` : ''}
                     </div>
 
                     <div class="formula-box">
-                        <span style="color:var(--text-secondary); font-size:11px; text-transform:uppercase; font-weight:600;">Hesaplama Modeli:</span>
+                        <span style="color:var(--text-secondary); font-size:11px; text-transform:uppercase; font-weight:600;">Calculation Model:</span>
                         <span>${escapeHtml(breakdown.formula || '')}</span>
                     </div>
 
@@ -14300,7 +14394,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const container = document.getElementById('mFallbackEvidenceContainer');
             if (!container) return;
 
-            // Operasyonel veya TLS içermeyen servisler
+            // Operational or non-TLS services
             if (asset.is_operational || !asset.tls_version || (!asset.tls_version.startsWith('TLS') && !asset.tls_version.startsWith('SSL'))) {
                 container.innerHTML = '';
                 return;
@@ -14320,22 +14414,22 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 badgeClass = 'provenance-nofb';
             }
 
-            const badgeText = audit.badge || (asset.fallback_detected ? 'Doğrulanmış Canlı El Sıkışma Kanıtı' : 'Yalnızca TLS 1.3 Zorunlu (Fallback Yok)');
+            const badgeText = audit.badge || (asset.fallback_detected ? 'Verified Live Handshake Evidence' : 'TLS 1.3 Only Enforced (No Fallback)');
             const explanationText = audit.explanation || (asset.fallback_detected 
-                ? 'Tüm protokol denemeleri canlı aktif soket el sıkışmalarıyla kaydedilmiş ve bağımsız telemetriyle doğrulanmıştır.' 
-                : 'Hedef eski TLS sürümlerine izin vermemektedir.');
+                ? 'All protocol probes were recorded via live active socket handshakes and verified with independent telemetry.' 
+                : 'Target does not allow legacy TLS versions.');
 
-            // Yük Dengeleyici & Çoklu Düğüm Tutarlılık Bölümü
+            // Load Balancer & Multi-Node Consistency Section
             let lbHtml = '';
             if (lb && (lb.total_resolved_ips > 0 || (lb.node_samples && lb.node_samples.length > 0))) {
                 const lbBadgeClass = lb.is_inconsistent ? 'lb-badge-inconsistent' : 'lb-badge-consistent';
-                const lbBadgeText = lb.inconsistency_badge || (lb.is_inconsistent ? 'DİKKAT: Düğüm Tutarsızlığı Tespit Edildi!' : 'Düğümler Tutarlı Doğrulandı');
+                const lbBadgeText = lb.inconsistency_badge || (lb.is_inconsistent ? 'WARNING: Node Inconsistency Detected!' : 'Nodes Verified Consistent');
                 
                 let inconsistencyBox = '';
                 if (lb.is_inconsistent && lb.inconsistency_details && lb.inconsistency_details.length > 0) {
                     inconsistencyBox = `
                         <div style="margin-top:8px; padding:8px 10px; background:rgba(255,69,58,0.15); border:1px solid rgba(255,69,58,0.35); border-radius:6px;">
-                            <div style="font-weight:700; color:#ff7b72; font-size:11.5px; margin-bottom:4px;">&#9888; Tespit Edilen Düğüm Ayrışmaları:</div>
+                            <div style="font-weight:700; color:#ff7b72; font-size:11.5px; margin-bottom:4px;">&#9888; Detected Node Discrepancies:</div>
                             ${lb.inconsistency_details.map(d => `<div style="font-size:11px; color:#ffb3ae; margin-left:8px;">&bull; ${escapeHtml(d)}</div>`).join('')}
                         </div>
                     `;
@@ -14344,7 +14438,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 let nodeChipsHtml = '';
                 if (lb.node_samples && lb.node_samples.length > 0) {
                     nodeChipsHtml = lb.node_samples.map((n, idx) => {
-                        return `<span class="lb-node-chip" title="Örneklem Düğümü: ${escapeHtml(n.node_label || n.ip)}">&#128421; ${escapeHtml(n.node_label || n.ip)}</span>`;
+                        return `<span class="lb-node-chip" title="Sample Node: ${escapeHtml(n.node_label || n.ip)}">&#128421; ${escapeHtml(n.node_label || n.ip)}</span>`;
                     }).join('');
                 } else if (lb.probed_ips && lb.probed_ips.length > 0) {
                     nodeChipsHtml = lb.probed_ips.map(ip => `<span class="lb-node-chip">&#128421; ${escapeHtml(ip)}</span>`).join('');
@@ -14354,16 +14448,16 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     <div class="lb-audit-card">
                         <div class="lb-audit-header">
                             <div class="lb-audit-title">
-                                <span>&#9878;</span> Yük Dengeleyici & Çoklu Düğüm Kripto Tutarlılık Denetimi
+                                <span>&#9878;</span> Load Balancer & Multi-Node Crypto Consistency Audit
                             </div>
                             <span class="${lbBadgeClass}">
                                 ${escapeHtml(lbBadgeText)}
                             </span>
                         </div>
                         <div style="font-size:11.5px; color:var(--text-secondary); line-height:1.4;">
-                            Hedef için <strong>${lb.total_resolved_ips || 1}</strong> IP adresi çözümlendi, 
-                            <strong>${lb.probed_nodes_count || (lb.node_samples ? lb.node_samples.length : 1)}</strong> örneklem/düğüm üzerinde 
-                            kasıtlı ClientHello denemeleri yapılarak kriptografik konfigürasyon tutarlılığı denetlendi.
+                            Resolved <strong>${lb.total_resolved_ips || 1}</strong> IP address(es) for the target; 
+                            cryptographic configuration consistency was audited across <strong>${lb.probed_nodes_count || (lb.node_samples ? lb.node_samples.length : 1)}</strong> sample/node(s) 
+                            using targeted ClientHello probes.
                         </div>
                         ${inconsistencyBox}
                         ${nodeChipsHtml ? `<div class="lb-nodes-row">${nodeChipsHtml}</div>` : ''}
@@ -14371,23 +14465,23 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 `;
             }
 
-            // Probe Tablosu Satırları
+            // Probe Table Rows
             let rowsHtml = '';
             if (probes.length > 0) {
                 probes.forEach(p => {
                     let statusBadge = '';
                     let rawClass = 'raw-telemetry-rejected';
                     if (p.status === 'ACCEPTED') {
-                        statusBadge = '<span class="fb-status-badge fb-status-accepted">&#9888; KABUL EDİLDİ</span>';
+                        statusBadge = '<span class="fb-status-badge fb-status-accepted">&#9888; ACCEPTED</span>';
                         rawClass = 'raw-telemetry-accepted';
                     } else if (p.status === 'REJECTED') {
-                        statusBadge = '<span class="fb-status-badge fb-status-rejected">&#10004; REDDEDİLDİ</span>';
+                        statusBadge = '<span class="fb-status-badge fb-status-rejected">&#10004; REJECTED</span>';
                         rawClass = 'raw-telemetry-rejected';
                     } else if (p.status === 'ENFORCED') {
                         statusBadge = '<span class="fb-status-badge fb-status-enforced">&#128274; ENFORCED</span>';
                         rawClass = 'raw-telemetry-scsv';
                     } else {
-                        statusBadge = '<span class="fb-status-badge fb-status-not-enforced">&#9888; KORUMASIZ</span>';
+                        statusBadge = '<span class="fb-status-badge fb-status-not-enforced">&#9888; UNPROTECTED</span>';
                         rawClass = 'raw-telemetry-rejected';
                     }
 
@@ -14403,7 +14497,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             </td>
                             <td>
                                 <span class="client-profile-tag">${escapeHtml(p.client_profile || '-')}</span>
-                                ${p.ja3_sig ? `<span class="ja3-sig-tag" title="Tam JA3 İmzası: ${escapeHtml(p.ja3_sig)}">JA3: ${escapeHtml(p.ja3_sig.substring(0, 26))}...</span>` : ''}
+                                ${p.ja3_sig ? `<span class="ja3-sig-tag" title="Full JA3 Signature: ${escapeHtml(p.ja3_sig)}">JA3: ${escapeHtml(p.ja3_sig.substring(0, 26))}...</span>` : ''}
                             </td>
                             <td>${statusBadge}</td>
                             <td style="font-family:monospace; font-size:10.5px;">${cipherStr}</td>
@@ -14423,7 +14517,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 rowsHtml = `
                     <tr>
                         <td colspan="6" style="text-align:center; padding:14px; color:var(--text-muted);">
-                            Bu varlık için ayrıntılı probe telemetrisi bulunmuyor veya tarama arka plan sniffer tarafından kaydedildi.
+                            Detailed probe telemetry is unavailable for this asset or the scan was recorded by the background sniffer.
                         </td>
                     </tr>
                 `;
@@ -14437,25 +14531,25 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 <div class="fallback-evidence-card">
                     <div class="fallback-evidence-header">
                         <div class="fallback-evidence-title">
-                            <span>&#128269;</span> Kriptografik Fallback Menşei & Canlı Çoklu-Protokol Probe Kanıtı
+                            <span>&#128269;</span> Cryptographic Fallback Provenance & Live Multi-Protocol Probe Evidence
                         </div>
                         <span class="fallback-provenance-badge ${badgeClass}">
                             ${escapeHtml(badgeText)}
                         </span>
                     </div>
 
-                    <!-- Hedef & SNI & WAF Koruma Bilgi Çubuğu -->
+                    <!-- Target & SNI & WAF Protection Info Bar -->
                     <div style="display:flex; flex-wrap:wrap; gap:10px 16px; background:rgba(0,0,0,0.25); border:1px solid rgba(255,255,255,0.06); border-radius:6px; padding:8px 12px; margin-bottom:12px; font-size:11.5px; overflow-wrap:anywhere;">
-                        <div><span style="color:var(--text-muted);">Hedef / IP:</span> <strong style="color:#fff; font-family:monospace;">${escapeHtml(asset.target)} (${escapeHtml(targetIpDisplay)})</strong></div>
-                        <div><span style="color:var(--text-muted);">SNI (RFC 6066):</span> <strong style="color:var(--accent-cyan); font-family:monospace;">${escapeHtml(sniDisplay)}</strong> <span style="font-size:10px; color:var(--text-muted);">(Literal IP gönderilmez)</span></div>
-                        <div><span style="color:var(--text-muted);">Zaman:</span> <span style="color:#fff; font-family:monospace;">${escapeHtml(scanTimeDisplay)}</span></div>
-                        <div><span style="color:var(--text-muted);">WAF / IDS Koruması:</span> <span style="color:#5cdb7d; font-weight:600;">&#10004; Aktif (80-200ms Jitter)</span></div>
+                        <div><span style="color:var(--text-muted);">Target / IP:</span> <strong style="color:#fff; font-family:monospace;">${escapeHtml(asset.target)} (${escapeHtml(targetIpDisplay)})</strong></div>
+                        <div><span style="color:var(--text-muted);">SNI (RFC 6066):</span> <strong style="color:var(--accent-cyan); font-family:monospace;">${escapeHtml(sniDisplay)}</strong> <span style="font-size:10px; color:var(--text-muted);">(Literal IP not sent)</span></div>
+                        <div><span style="color:var(--text-muted);">Time:</span> <span style="color:#fff; font-family:monospace;">${escapeHtml(scanTimeDisplay)}</span></div>
+                        <div><span style="color:var(--text-muted);">WAF / IDS Protection:</span> <span style="color:#5cdb7d; font-weight:600;">&#10004; Active (80-200ms Jitter)</span></div>
                     </div>
 
                     ${lbHtml}
 
                     <div class="fallback-explanation-box">
-                        <strong style="color:#fff;">Doğrulama Notu:</strong> ${escapeHtml(explanationText)}
+                        <strong style="color:#fff;">Verification Note:</strong> ${escapeHtml(explanationText)}
                         ${audit.flags && audit.flags.length > 0 ? `
                             <div style="margin-top:6px; color:#ff7b72; font-size:11px;">
                                 ${audit.flags.map(f => `<div>&#9888; ${escapeHtml(f)}</div>`).join('')}
@@ -14475,12 +14569,12 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             </colgroup>
                             <thead>
                                 <tr>
-                                    <th>Protokol / Probe</th>
-                                    <th>Simüle Edilen İstemci (JA3)</th>
-                                    <th>Durum</th>
-                                    <th>Müzakere Edilen Ciphersuite</th>
-                                    <th>Ham Sunucu Cevabı / Kanıt</th>
-                                    <th>Gecikme & Zaman</th>
+                                    <th>Protocol / Probe</th>
+                                    <th>Simulated Client (JA3)</th>
+                                    <th>Status</th>
+                                    <th>Negotiated Ciphersuite</th>
+                                    <th>Raw Server Response / Evidence</th>
+                                    <th>Latency & Time</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -14490,7 +14584,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     </div>
 
                     <div style="margin-top:10px; font-size:10.5px; color:var(--text-muted); display:flex; align-items:center; gap:6px;">
-                        <span>&#8505;</span> Tüm probe denemeleri, hedef sistemlere ayrı ayrı kasıtlı ClientHello paketleri gönderilerek ve sunucudan dönen ham ServerHello / Alert yanıtları UTC zaman damgasıyla kriptografik kanıt olarak kaydedilerek elde edilmiştir.
+                        <span>&#8505;</span> All probe attempts were obtained by sending separate targeted ClientHello packets to target systems and recording the raw ServerHello / Alert responses with UTC timestamps as cryptographic evidence.
                     </div>
                 </div>
             `;
@@ -14500,11 +14594,11 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const asset = currentAssets.find(a => a.id === assetId);
             if (!asset) return;
 
-            document.getElementById('mTarget').innerText = `${asset.target} Protokol & Kripto Analiz Raporu`;
-            document.getElementById('mSub').innerText = `Tarama Zamanı: ${asset.scanned_at} | Yanıt Süresi: ${asset.latency_ms} ms`;
+            document.getElementById('mTarget').innerText = `${asset.target} Protocol & Crypto Analysis Report`;
+            document.getElementById('mSub').innerText = `Scan Time: ${asset.scanned_at} | Latency: ${asset.latency_ms} ms`;
             document.getElementById('mIp').innerText = asset.resolved_ip;
 
-            // Segment gösterimi
+            // Segment display
             const segEl = document.getElementById('mSegment');
             if (segEl) {
                 if (asset.network_segment) {
@@ -14514,35 +14608,35 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 }
             }
 
-            // Analist Kuyruğu & Doğrulama Durumu Başlık Paneli
+            // Analyst Queue & Verification Status Header Panel
             const alertContainer = document.getElementById('mAnalystAlert');
             if (asset.analyst_queue || asset.classification === 'UNCERTAIN_REVIEW') {
                 alertContainer.innerHTML = `
                     <div class="alert-analyst-box">
-                        <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#128269; ANALİST KUYRUĞUNDA (İnceleme Bekliyor)</strong>
-                        Bu servisin paket içeriği kurumsal imza veritabanındaki bilinen kalıplarla tam doğrulanamamış veya port uyuşmazlığı tespit edilmiştir. Sessizce düşük skora düşürülmemiş, derin pcap ve analist incelemesi için kuyruğa alınmıştır.
+                        <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#128269; IN ANALYST QUEUE (Pending Review)</strong>
+                        The packet payload of this service could not be fully verified against known patterns in the enterprise signature database, or a port mismatch was detected. It was not silently downgraded to a low score and has been queued for deep pcap and analyst inspection.
                     </div>
                 `;
             } else if (asset.is_operational) {
                 alertContainer.innerHTML = `
                     <div class="alert-verified-box" style="color: #70d7ff; border-color: rgba(10, 132, 255, 0.4); background: rgba(10, 132, 255, 0.1);">
-                        <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#10004; OPERASYONEL ALTYAPI DOĞRULANDI</strong>
-                        Paket imzası RFC 1035 başlık belirteçleriyle doğrulanmıştır. Kullanıcı anahtarı barındırmadığı için kuantum HNDL risk profili düşüktür.
+                        <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#10004; OPERATIONAL INFRASTRUCTURE VERIFIED</strong>
+                        Packet signature verified via RFC 1035 header markers. Quantum HNDL risk profile is low as it does not carry user keys.
                     </div>
                 `;
             } else {
                 alertContainer.innerHTML = `
                     <div class="alert-verified-box">
-                        <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#10004; PROTOKOL İMZASI DOĞRULANDI</strong>
-                        ${escapeHtml(asset.dpi_signature || 'Paket içeriği ve kriptografik el sıkışma başarıyla teyit edilmiştir.')}
+                        <strong style="font-size:13.5px; display:block; margin-bottom:4px;">&#10004; PROTOCOL SIGNATURE VERIFIED</strong>
+                        ${escapeHtml(asset.dpi_signature || 'Packet payload and cryptographic handshake have been successfully confirmed.')}
                     </div>
                 `;
             }
 
-            document.getElementById('mPredicted').innerText = asset.predicted_service || 'Tanımlanmamış Servis';
-            document.getElementById('mDpiSig').innerText = asset.dpi_signature || 'İmza bulunamadı';
+            document.getElementById('mPredicted').innerText = asset.predicted_service || 'Undefined Service';
+            document.getElementById('mDpiSig').innerText = asset.dpi_signature || 'No signature found';
 
-            // Severity & Confidence gösterimi
+            // Severity & Confidence display
             const sev = (asset.severity || 'MEDIUM').toUpperCase();
             let sevClass = 'sev-medium';
             if (sev === 'CRITICAL') sevClass = 'sev-critical';
@@ -14556,8 +14650,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             if (confPct >= 85) confClass = 'conf-high';
             else if (confPct < 50) confClass = 'conf-low';
 
-            document.getElementById('mSev').innerHTML = `<span class="badge-sev ${sevClass}">${escapeHtml(asset.severity_label || asset.severity || 'ORTA')}</span>`;
-            document.getElementById('mConf').innerHTML = `<span class="badge-conf ${confClass}">&#9679; ${escapeHtml(asset.confidence_label || ('%' + confPct))}</span>`;
+            document.getElementById('mSev').innerHTML = `<span class="badge-sev ${sevClass}">${escapeHtml(asset.severity_label || asset.severity || 'MEDIUM')}</span>`;
+            document.getElementById('mConf').innerHTML = `<span class="badge-conf ${confClass}">&#9679; ${escapeHtml(asset.confidence_label || (confPct + '%'))}</span>`;
 
             document.getElementById('mProto').innerText = asset.tls_version;
             document.getElementById('mCipher').innerText = `${asset.cipher_name} (${asset.secret_bits} bit)`;
@@ -14565,37 +14659,37 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             document.getElementById('mKey').innerText = asset.pub_key_desc;
             document.getElementById('mSig').innerText = asset.sig_algo;
             document.getElementById('mSubject').innerText = asset.subject;
-            document.getElementById('mExpiry').innerText = `${asset.not_after} (${asset.days_valid} gün kaldı)`;
+            document.getElementById('mExpiry').innerText = `${asset.not_after} (${asset.days_valid} days remaining)`;
             
-            // Fallback & SCSV Downgrade Koruma Tespiti
+            // Fallback & SCSV Downgrade Protection Detection
             if (asset.fallback_detected) {
                 const scsvBadge = asset.fallback_scsv === false 
-                    ? '<span style="color:#ff453a; font-weight:700; margin-left:6px;">[SCSV Downgrade Koruması YOK! +10 Ceza]</span>' 
-                    : '<span style="color:#30d158; font-size:11.5px; margin-left:6px;">[RFC 7507 SCSV Korumalı]</span>';
+                    ? '<span style="color:#ff453a; font-weight:700; margin-left:6px;">[NO SCSV Downgrade Protection! +10 Penalty]</span>' 
+                    : '<span style="color:#30d158; font-size:11.5px; margin-left:6px;">[RFC 7507 SCSV Protected]</span>';
                 const fVer = asset.fallback_version || 'TLS 1.2';
-                document.getElementById('mFallback').innerHTML = `<span style="color: var(--danger); font-weight:700;">&#9888; İzin Veriliyor (${escapeHtml(fVer)} - ${escapeHtml(asset.fallback_cipher || 'Destekli')})</span> ${scsvBadge} &bull; <span style="font-size:12px; color:var(--text-muted);">Downgrade Riski</span>`;
+                document.getElementById('mFallback').innerHTML = `<span style="color: var(--danger); font-weight:700;">&#9888; Allowed (${escapeHtml(fVer)} - ${escapeHtml(asset.fallback_cipher || 'Supported')})</span> ${scsvBadge} &bull; <span style="font-size:12px; color:var(--text-muted);">Downgrade Risk</span>`;
             } else {
-                document.getElementById('mFallback').innerHTML = `<span style="color: var(--success); font-weight:600;">&#10004; Hayır (Yalnızca TLS 1.3 Zorunlu - Geri Çekilme Kapalı)</span>`;
+                document.getElementById('mFallback').innerHTML = `<span style="color: var(--success); font-weight:600;">&#10004; No (TLS 1.3 Only Enforced - Fallback Disabled)</span>`;
             }
 
             document.getElementById('mVerdict').innerText = asset.hndl_verdict;
-            document.getElementById('mRec').innerText = '✓ Öneri: ' + asset.nist_recommendation;
+            document.getElementById('mRec').innerText = '✓ Recommendation: ' + asset.nist_recommendation;
 
-            // Kriptografik Fallback Menşei & Canlı El Sıkışma Kanıtı Render Et
+            // Render Cryptographic Fallback Provenance & Live Handshake Evidence
             renderFallbackEvidence(asset);
 
-            // Açıklanabilir Skorlama & En Zayıf Halka Kırılımı Render Et
+            // Render Explainable Scoring & Weakest Link Breakdown
             renderScoreBreakdown(asset);
 
             // ----------------------------------------------------
-            // En Altta: AI Analist Yorumu (Sadece Belirsiz Bulgular İçin)
+            // Bottom: AI Analyst Commentary (Uncertain Findings Only)
             // ----------------------------------------------------
             activeModalAsset = asset;
             const isUncertain = !!(
                 asset.analyst_queue || 
                 asset.classification === 'UNCERTAIN_REVIEW' || 
-                (asset.severity_label && asset.severity_label.includes('BELİRSİZ')) || 
-                (asset.classification_label && asset.classification_label.includes('BELİRSİZ')) ||
+                (asset.severity_label && (asset.severity_label.includes('UNCERTAIN') || asset.severity_label.includes('BELIRSIZ'))) || 
+                (asset.classification_label && (asset.classification_label.includes('UNCERTAIN') || asset.classification_label.includes('BELIRSIZ'))) ||
                 asset.review_required
             );
 
@@ -14607,7 +14701,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
             if (isUncertain) {
                 restrictedNotice.style.display = 'none';
-                badgeEl.innerText = 'BELİRSİZ BULGU ANALİZİ';
+                badgeEl.innerText = 'UNCERTAIN FINDING ANALYSIS';
                 badgeEl.style.color = '#bf5af2';
                 badgeEl.style.borderColor = 'rgba(191,90,242,0.35)';
                 badgeEl.style.background = 'rgba(191,90,242,0.15)';
@@ -14623,7 +14717,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 loadingBox.style.display = 'none';
                 refreshBtn.style.display = 'none';
                 restrictedNotice.style.display = 'flex';
-                badgeEl.innerText = 'DOĞRULANMIŞ BULGU (AI Muaf)';
+                badgeEl.innerText = 'VERIFIED FINDING (AI Exempt)';
                 badgeEl.style.color = '#4cd964';
                 badgeEl.style.borderColor = 'rgba(76,217,100,0.35)';
                 badgeEl.style.background = 'rgba(76,217,100,0.12)';
@@ -14636,7 +14730,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         function closeModalDirect() { document.getElementById('detailModal').classList.remove('active'); }
 
         /* ---------------------------------------------------- */
-        /* Tema Yönetimi (Karanlık / Aydınlık Mod)              */
+        /* Theme Management (Dark / Light Mode)                 */
         /* ---------------------------------------------------- */
         function initTheme() {
             try {
@@ -14675,12 +14769,12 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         /* ---------------------------------------------------- */
-        /* Kullanıcı Avatar & Açılır Menü (Dropdown) Yönetimi  */
+        /* User Avatar & Dropdown Menu Management               */
         /* ---------------------------------------------------- */
         function updateUserAvatarUI(user) {
             if (!user) return;
             const uname = user.username || 'admin';
-            const role = user.role || 'Sistem Yöneticisi';
+            const role = user.role || 'System Administrator';
             const initial = uname.charAt(0).toUpperCase();
 
             const cUname = document.getElementById('currentUsername');
@@ -14733,7 +14827,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
         });
 
         /* ---------------------------------------------------- */
-        /* Şifre Değiştirme Modalı Yönetimi                     */
+        /* Change Password Modal Management                     */
         /* ---------------------------------------------------- */
         function openChangePasswordModal() {
             closeUserDropdown();
@@ -14772,7 +14866,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 fb.style.background = 'rgba(255, 59, 48, 0.15)';
                 fb.style.border = '1px solid rgba(255, 59, 48, 0.4)';
                 fb.style.color = '#ff6b6b';
-                fb.textContent = 'Yeni şifreler birbiriyle uyuşmuyor.';
+                fb.textContent = 'New passwords do not match.';
                 return;
             }
 
@@ -14781,14 +14875,14 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 fb.style.background = 'rgba(255, 59, 48, 0.15)';
                 fb.style.border = '1px solid rgba(255, 59, 48, 0.4)';
                 fb.style.color = '#ff6b6b';
-                fb.textContent = 'Yeni şifre en az 6 karakter olmalıdır.';
+                fb.textContent = 'New password must be at least 6 characters long.';
                 return;
             }
 
             const btn = document.getElementById('btnSubmitChangePass');
             if (btn) {
                 btn.disabled = true;
-                btn.innerHTML = '<span>⏳</span> Güncelleniyor...';
+                btn.innerHTML = '<span>⏳</span> Updating...';
             }
 
             try {
@@ -14800,30 +14894,30 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 const data = await res.json();
                 if (res.ok && data.status === 'ok') {
                     closeChangePasswordModalDirect();
-                    showNotice('Başarılı', 'Şifreniz başarıyla değiştirildi (Argon2id Korumalı).');
+                    showNotice('Success', 'Your password has been changed successfully (Argon2id Protected).');
                 } else {
                     fb.style.display = 'block';
                     fb.style.background = 'rgba(255, 59, 48, 0.15)';
                     fb.style.border = '1px solid rgba(255, 59, 48, 0.4)';
                     fb.style.color = '#ff6b6b';
-                    fb.textContent = data.error || 'Şifre değiştirme işlemi başarısız oldu.';
+                    fb.textContent = data.error || 'Password change failed.';
                 }
             } catch (err) {
                 fb.style.display = 'block';
                 fb.style.background = 'rgba(255, 59, 48, 0.15)';
                 fb.style.border = '1px solid rgba(255, 59, 48, 0.4)';
                 fb.style.color = '#ff6b6b';
-                fb.textContent = 'Sunucuyla bağlantı hatası: ' + err.message;
+                fb.textContent = 'Server connection error: ' + err.message;
             } finally {
                 if (btn) {
                     btn.disabled = false;
-                    btn.innerHTML = '<span>&#128274;</span> Şifreyi Güncelle';
+                    btn.innerHTML = '<span>&#128274;</span> Update Password';
                 }
             }
         }
 
         /* ---------------------------------------------------- */
-        /* HNDL Sinyal İzleme & CT Fonksiyonları                */
+        /* HNDL Signal Monitoring & CT Functions                */
         /* ---------------------------------------------------- */
         let hndlPollTimer = null;
         let ctEventsFilter = 'ALL';
@@ -14880,12 +14974,12 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 }
 
                 if (notifyUser) {
-                    showToast('HNDL sinyal verileri güncellendi.', 'info');
+                    showToast('HNDL signal data updated.', 'info');
                 }
             } catch (err) {
-                console.error('HNDL verileri alınamadı:', err);
+                console.error('Failed to fetch HNDL data:', err);
                 if (notifyUser) {
-                    showToast('HNDL sinyal verileri alınırken hata oluştu.', 'error');
+                    showToast('Error occurred while fetching HNDL signal data.', 'error');
                 }
             }
         }
@@ -14920,17 +15014,17 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             if (statusBadge) {
                 let badgeHtml = '';
                 if (!status.config_enabled) {
-                    badgeHtml = '<span class="status-pill pill-operational">&#9888; Devre Dışı</span>';
+                    badgeHtml = '<span class="status-pill pill-operational">&#9888; Disabled</span>';
                 } else if (status.status === 'CONNECTED') {
-                    badgeHtml = '<span class="status-pill pill-compliant">&#9679; Canlı Bağlantı</span>';
+                    badgeHtml = '<span class="status-pill pill-compliant">&#9679; Live Connection</span>';
                 } else if (status.status === 'CONNECTING') {
-                    badgeHtml = '<span class="status-pill pill-transitional">&#9881; Bağlanıyor...</span>';
+                    badgeHtml = '<span class="status-pill pill-transitional">&#9881; Connecting...</span>';
                 } else if (status.status === 'RECONNECTING') {
-                    badgeHtml = '<span class="status-pill pill-review">&#9888; Yeniden Bağlanıyor</span>';
+                    badgeHtml = '<span class="status-pill pill-review">&#9888; Reconnecting</span>';
                 } else if (status.status === 'STANDBY') {
-                    badgeHtml = '<span class="status-pill pill-operational">&#9209; Beklemede</span>';
+                    badgeHtml = '<span class="status-pill pill-operational">&#9209; Standby</span>';
                 } else {
-                    badgeHtml = '<span class="status-pill pill-critical">&#9679; Çevrimdışı</span>';
+                    badgeHtml = '<span class="status-pill pill-critical">&#9679; Offline</span>';
                 }
                 statusBadge.innerHTML = badgeHtml;
             }
@@ -14967,7 +15061,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
             if (filtered.length === 0) {
                 tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 30px;">
-                    ${ctEventsFilter === 'ANOMALIES' ? 'Herhangi bir HNDL alarmı bulunmuyor (Tüm sertifikalar onaylı veya CDN istisnasında).' : 'Henüz kaydedilmiş bir CT sinyali bulunmuyor.'}
+                    ${ctEventsFilter === 'ANOMALIES' ? 'No HNDL alerts found (all certificates are authorized or CDN-exempt).' : 'No CT signals recorded yet.'}
                 </td></tr>`;
                 return;
             }
@@ -14981,13 +15075,13 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
                 let statusBadgeHtml = '';
                 if (isAnom) {
-                    statusBadgeHtml = `<span class="status-pill pill-critical" style="font-size:11px; padding:2px 8px;">&#9888; BEKLENMEYEN CA</span>`;
+                    statusBadgeHtml = `<span class="status-pill pill-critical" style="font-size:11px; padding:2px 8px;">&#9888; UNEXPECTED CA</span>`;
                 } else if (ev.cdn_exempted) {
-                    statusBadgeHtml = `<span class="status-pill pill-compliant" style="font-size:11px; padding:2px 8px; background:rgba(0,229,255,0.12); color:var(--accent-cyan); border:1px solid rgba(0,229,255,0.3);">&#10003; CDN Muafiyeti</span>`;
+                    statusBadgeHtml = `<span class="status-pill pill-compliant" style="font-size:11px; padding:2px 8px; background:rgba(0,229,255,0.12); color:var(--accent-cyan); border:1px solid rgba(0,229,255,0.3);">&#10003; CDN Exempt</span>`;
                 } else if (ev.ca_authorized) {
-                    statusBadgeHtml = `<span class="status-pill pill-compliant" style="font-size:11px; padding:2px 8px;">&#10003; Onaylı CA</span>`;
+                    statusBadgeHtml = `<span class="status-pill pill-compliant" style="font-size:11px; padding:2px 8px;">&#10003; Authorized CA</span>`;
                 } else {
-                    statusBadgeHtml = `<span class="status-pill pill-operational" style="font-size:11px; padding:2px 8px;">İnceleniyor</span>`;
+                    statusBadgeHtml = `<span class="status-pill pill-operational" style="font-size:11px; padding:2px 8px;">Reviewing</span>`;
                 }
 
                 let corrHtml = '';
@@ -15008,7 +15102,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     <td style="font-family:monospace; font-size:11.5px; color:var(--text-secondary); white-space:nowrap;">${escapeHtml(ev.timestamp || '-')}</td>
                     <td>
                         <strong style="color:#fff; font-family:monospace; font-size:13px;">${escapeHtml(ev.domain || '-')}</strong>
-                        ${isAnom ? '<div style="font-size:10.5px; color:#ff453a; margin-top:2px;">&#9888; Olası HNDL Hedefleme Sinyali</div>' : ''}
+                        ${isAnom ? '<div style="font-size:10.5px; color:#ff453a; margin-top:2px;">&#9888; Potential HNDL Targeting Signal</div>' : ''}
                     </td>
                     <td>
                         <div style="font-size:12px; color:#e2e8f0; max-width:280px; word-break:break-word;">${escapeHtml(ev.issuer_ca || '-')}</div>
@@ -15034,7 +15128,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             }
 
             section.style.display = 'block';
-            if (countBadge) countBadge.textContent = `${anomalies.length} Kritik Alarm`;
+            if (countBadge) countBadge.textContent = `${anomalies.length} Critical Alerts`;
 
             list.innerHTML = '';
             anomalies.slice(0, 5).forEach(a => {
@@ -15045,26 +15139,26 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     <div>
                         <div style="display:flex; align-items:center; gap:8px;">
                             <strong style="color:#fff; font-family:monospace; font-size:13px;">${escapeHtml(a.domain)}</strong>
-                            <span class="status-pill pill-critical" style="font-size:10px; padding:1px 6px;">YETKİSİZ CA</span>
+                            <span class="status-pill pill-critical" style="font-size:10px; padding:1px 6px;">UNAUTHORIZED CA</span>
                             <span style="font-size:11px; color:var(--text-muted);">${escapeHtml(a.timestamp)}</span>
                         </div>
                         <div style="font-size:12px; color:#ff8080; margin-top:4px;">
-                            Veren Otorite: <strong>${escapeHtml(a.issuer_ca)}</strong>
+                            Issuing Authority: <strong>${escapeHtml(a.issuer_ca)}</strong>
                         </div>
                         ${corr && corr.target ? `
                             <div style="font-size:11.5px; color:var(--accent-cyan); margin-top:2px;">
-                                &#128279; CBOM Kripto Varlığı ile Eşleşti: <strong>${escapeHtml(corr.target)}</strong> (${escapeHtml(corr.service_name || 'Servis')}) - Risk: ${corr.risk_score || '-'}
+                                &#128279; Correlated with CBOM Crypto Asset: <strong>${escapeHtml(corr.target)}</strong> (${escapeHtml(corr.service_name || 'Service')}) - Risk: ${corr.risk_score || '-'}
                             </div>
                         ` : ''}
                     </div>
-                    <span style="font-size:11px; color:#ffb3b3; white-space:nowrap;">Kritik HNDL Sinyali</span>
+                    <span style="font-size:11px; color:#ffb3b3; white-space:nowrap;">Critical HNDL Signal</span>
                 `;
                 list.appendChild(item);
             });
         }
 
         /* ---------------------------------------------------- */
-        /* Sentetik CT Test Sinyali Modal Fonksiyonları         */
+        /* Synthetic CT Test Signal Modal Functions             */
         /* ---------------------------------------------------- */
         function openTestSignalModal() {
             const m = document.getElementById('modalTestSignal');
@@ -15085,7 +15179,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const source = document.getElementById('testSignalSource').value;
 
             if (!domain || !issuer) {
-                showNotice('Eksik Parametre', 'Lütfen hedef domain ve sertifika otoritesi (CA) alanlarını doldurunuz.');
+                showNotice('Missing Parameter', 'Please fill in both target domain and Certificate Authority (CA) fields.');
                 return;
             }
 
@@ -15100,26 +15194,26 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     closeTestSignalModal();
                     const isAnom = data.event && data.event.is_anomaly;
                     showNotice(
-                        isAnom ? 'HNDL Alarmı Üretildi!' : 'Sentetik CT Olayı İşlendi',
+                        isAnom ? 'HNDL Alert Triggered!' : 'Synthetic CT Event Processed',
                         isAnom 
-                            ? `'${domain}' domain'i için beklenmeyen CA ('${issuer}') tespit edildi ve HNDL alarmı üretilerek CBOM ile ilişkilendirildi.`
-                            : `'${domain}' domain'i için test sertifikası işlendi (Onaylı veya CDN muafiyetinde kabul edildi).`,
+                            ? `Unexpected CA ('${issuer}') detected for domain '${domain}'; an HNDL alert was generated and correlated with CBOM.`
+                            : `Test certificate processed for domain '${domain}' (accepted as authorized or CDN-exempt).`,
                         isAnom ? '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>' : '<span style="font-size:38px; color:#4cd964;">&#10003;</span>'
                     );
                     await fetchHndlData(false);
                     await fetchInventory(false);
                 } else {
-                    showNotice('Hata', data.error || 'Test sinyali enjekte edilemedi.', '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                    showNotice('Error', data.error || 'Failed to inject test signal.', '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
                 }
             } catch (err) {
-                showNotice('Hata', 'İstek başarısız: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                showNotice('Error', 'Request failed: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
             }
         }
 
         async function clearHndlEvents() {
             showConfirm(
-                'CT Kayıtlarını Temizle',
-                'Tüm geçmiş Certificate Transparency olay günlükleri ve aktif alarmlar temizlenecektir. Devam etmek istiyor musunuz?',
+                'Clear CT Logs',
+                'All historical Certificate Transparency event logs and active alerts will be cleared. Do you want to continue?',
                 async () => {
                     try {
                         const res = await apiFetch('/api/hndl/clear-events', {
@@ -15128,21 +15222,21 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             body: JSON.stringify({})
                         });
                         if (res.ok) {
-                            showToast('Tüm CT sinyal günlükleri temizlendi.', 'info');
+                            showToast('All CT signal logs cleared.', 'info');
                             await fetchHndlData(false);
                             await fetchInventory(false);
                         } else {
-                            showToast('Günlükler temizlenirken hata oluştu.', 'error');
+                            showToast('Error occurred while clearing logs.', 'error');
                         }
                     } catch (err) {
-                        showToast('Hata: ' + err.message, 'error');
+                        showToast('Error: ' + err.message, 'error');
                     }
                 }
             );
         }
 
         /* ---------------------------------------------------- */
-        /* CT Log Ayarları (ct-settings) Fonksiyonları          */
+        /* CT Log Settings (ct-settings) Functions              */
         /* ---------------------------------------------------- */
         async function fetchCtSettings() {
             try {
@@ -15171,12 +15265,12 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
                 if (badge) {
                     badge.innerHTML = cfg.enabled 
-                        ? '<span style="width:6px; height:6px; background:var(--success); border-radius:50%; display:inline-block; margin-right:5px;"></span> CT Motoru Aktif'
-                        : '<span style="width:6px; height:6px; background:var(--text-muted); border-radius:50%; display:inline-block; margin-right:5px;"></span> CT Motoru Devre Dışı';
+                        ? '<span style="width:6px; height:6px; background:var(--success); border-radius:50%; display:inline-block; margin-right:5px;"></span> CT Engine Active'
+                        : '<span style="width:6px; height:6px; background:var(--text-muted); border-radius:50%; display:inline-block; margin-right:5px;"></span> CT Engine Disabled';
                     badge.className = cfg.enabled ? 'status-pill pill-compliant' : 'status-pill pill-operational';
                 }
             } catch (err) {
-                console.error('CT ayarları alınamadı:', err);
+                console.error('Failed to load CT settings:', err);
             }
         }
 
@@ -15185,8 +15279,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const badge = document.getElementById('ctStatusBadge');
             if (badge && elEn) {
                 badge.innerHTML = elEn.checked 
-                    ? '<span style="width:6px; height:6px; background:var(--success); border-radius:50%; display:inline-block; margin-right:5px;"></span> CT Motoru Aktif'
-                    : '<span style="width:6px; height:6px; background:var(--text-muted); border-radius:50%; display:inline-block; margin-right:5px;"></span> CT Motoru Devre Dışı';
+                    ? '<span style="width:6px; height:6px; background:var(--success); border-radius:50%; display:inline-block; margin-right:5px;"></span> CT Engine Active'
+                    : '<span style="width:6px; height:6px; background:var(--text-muted); border-radius:50%; display:inline-block; margin-right:5px;"></span> CT Engine Disabled';
                 badge.className = elEn.checked ? 'status-pill pill-compliant' : 'status-pill pill-operational';
             }
         }
@@ -15219,7 +15313,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 syslog_forwarding: elSyslog ? elSyslog.checked : true
             };
 
-            if (statusEl) statusEl.textContent = 'Kaydediliyor...';
+            if (statusEl) statusEl.textContent = 'Saving...';
 
             try {
                 const res = await apiFetch('/api/hndl/config', {
@@ -15229,21 +15323,21 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 });
                 const data = await res.json();
                 if (res.ok) {
-                    if (statusEl) statusEl.textContent = '✓ Ayarlar kaydedildi';
+                    if (statusEl) statusEl.textContent = '✓ Settings saved';
                     setTimeout(() => { if (statusEl) statusEl.textContent = ''; }, 3000);
-                    showNotice('Başarılı', 'Certificate Transparency ve HNDL sinyal izleme parametreleri güncellendi.');
+                    showNotice('Success', 'Certificate Transparency and HNDL signal monitoring parameters updated.');
                 } else {
-                    if (statusEl) statusEl.textContent = 'Hata oluştu';
-                    showNotice('Hata', data.error || 'Ayarlar kaydedilemedi.', '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                    if (statusEl) statusEl.textContent = 'Error occurred';
+                    showNotice('Error', data.error || 'Failed to save settings.', '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
                 }
             } catch (err) {
-                if (statusEl) statusEl.textContent = 'Hata oluştu';
-                showNotice('Hata', 'İstek başarısız: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                if (statusEl) statusEl.textContent = 'Error occurred';
+                showNotice('Error', 'Request failed: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
             }
         }
 
         /* ---------------------------------------------------- */
-        /* BGP Rota & Anomali İzleme (Faz 2) Fonksiyonları     */
+        /* BGP Route & Anomaly Monitoring (Phase 2) Functions   */
         /* ---------------------------------------------------- */
         let bgpPollTimer = null;
         let bgpEventsFilter = 'ALL';
@@ -15300,12 +15394,12 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 }
 
                 if (notifyUser) {
-                    showToast('BGP telemetri ve rota verileri güncellendi.', 'info');
+                    showToast('BGP telemetry and route data updated.', 'info');
                 }
             } catch (err) {
-                console.error('BGP verileri alınamadı:', err);
+                console.error('Failed to fetch BGP data:', err);
                 if (notifyUser) {
-                    showToast('BGP verileri alınırken hata oluştu.', 'error');
+                    showToast('Error occurred while fetching BGP data.', 'error');
                 }
             }
         }
@@ -15341,21 +15435,21 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             if (statusBadge) {
                 let badgeHtml = '';
                 if (!status.config_enabled) {
-                    badgeHtml = '<span class="status-pill pill-operational">&#9888; Devre Dışı</span>';
+                    badgeHtml = '<span class="status-pill pill-operational">&#9888; Disabled</span>';
                 } else if (status.status === 'CONNECTED') {
-                    badgeHtml = '<span class="status-pill pill-compliant">&#9679; Canlı Stream</span>';
+                    badgeHtml = '<span class="status-pill pill-compliant">&#9679; Live Stream</span>';
                 } else if (status.status === 'CONNECTING') {
-                    badgeHtml = '<span class="status-pill pill-transitional">&#9881; Bağlanıyor...</span>';
+                    badgeHtml = '<span class="status-pill pill-transitional">&#9881; Connecting...</span>';
                 } else if (status.status === 'STANDBY') {
-                    badgeHtml = '<span class="status-pill pill-operational">&#9209; Beklemede</span>';
+                    badgeHtml = '<span class="status-pill pill-operational">&#9209; Standby</span>';
                 } else {
-                    badgeHtml = '<span class="status-pill pill-critical">&#9679; Çevrimdışı</span>';
+                    badgeHtml = '<span class="status-pill pill-critical">&#9679; Offline</span>';
                 }
                 statusBadge.innerHTML = badgeHtml;
             }
 
             if (statusLabel) {
-                statusLabel.textContent = status.status_label || 'RIPE RIS Canlı Akış';
+                statusLabel.textContent = status.status_label || 'RIPE RIS Live Stream';
             }
         }
 
@@ -15395,7 +15489,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
             if (filtered.length === 0) {
                 tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-muted); padding: 30px;">
-                    Seçilen filtre için kayıtlı bir BGP telemetri olayı bulunmuyor.
+                    No recorded BGP telemetry events found for the selected filter.
                 </td></tr>`;
                 return;
             }
@@ -15441,13 +15535,13 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         <div style="font-size:12px;">
                             <strong style="color:${isClassic ? '#ff453a' : 'var(--accent-cyan)'};">&#128279; ${escapeHtml(corr.target || '')}</strong>
                             <div style="font-size:10.5px; color:var(--text-muted);">${escapeHtml(corr.service_name || '')} (${escapeHtml(corr.classification || '')})</div>
-                            ${isClassic ? '<div style="font-size:10px; color:#ff3b30; font-weight:600;">&#9888; HNDL Tehdidi (Klasik Kripto)</div>' : '<div style="font-size:10px; color:#30d158;">PQC Korumalı</div>'}
+                            ${isClassic ? '<div style="font-size:10px; color:#ff3b30; font-weight:600;">&#9888; HNDL Threat (Classical Crypto)</div>' : '<div style="font-size:10px; color:#30d158;">PQC Protected</div>'}
                         </div>
                     `;
                 } else if (isShadow) {
                     corrHtml = `
                         <div style="font-size:11.5px; color:#ff9500; display:flex; align-items:center; gap:5px;">
-                            <span>&#9889;</span> <span>CBOM Dışı (Gölge IT)</span>
+                            <span>&#9889;</span> <span>Outside CBOM (Shadow IT)</span>
                         </div>
                     `;
                 } else {
@@ -15456,36 +15550,36 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
                 let tagHtml = '';
                 const tag = ev.status_tag || '';
-                if (tag === 'HNDL_KRITIK_HIJACK') {
+                if (tag === 'HNDL_KRITIK_HIJACK' || tag === 'HNDL_CRITICAL_HIJACK') {
                     tagHtml = '<span class="status-pill pill-critical" style="font-size:10px; padding:2px 6px;">&#9888; HNDL HIJACK (Fast-Track)</span>';
-                } else if (tag === 'AKTIF_HIJACK') {
-                    tagHtml = '<span class="status-pill pill-critical" style="font-size:10px; padding:2px 6px;">&#9888; AKTİF HIJACK</span>';
-                } else if (tag === 'GOLGE_IT_HIJACK') {
-                    tagHtml = '<span class="status-pill pill-review" style="font-size:10px; padding:2px 6px; background:rgba(255,149,0,0.15); color:#ff9500; border:1px solid rgba(255,149,0,0.3);">&#9889; GÖLGE IT HIJACK</span>';
-                } else if (tag === 'HNDL_GOZLEM_DWELL' || tag === 'DOGRULANIYOR_DWELL' || tag === 'GOLGE_IT_GOZLEM') {
-                    tagHtml = '<span class="status-pill pill-review" style="font-size:10px; padding:2px 6px;">&#9201; Dwell Gözlem</span>';
-                } else if (tag === 'CDN_MUAFIYETI') {
-                    tagHtml = '<span class="status-pill pill-compliant" style="font-size:10px; padding:2px 6px; background:rgba(0,229,255,0.12); color:var(--accent-cyan); border:1px solid rgba(0,229,255,0.3);">&#10003; CDN Muaf</span>';
+                } else if (tag === 'AKTIF_HIJACK' || tag === 'ACTIVE_HIJACK') {
+                    tagHtml = '<span class="status-pill pill-critical" style="font-size:10px; padding:2px 6px;">&#9888; ACTIVE HIJACK</span>';
+                } else if (tag === 'GOLGE_IT_HIJACK' || tag === 'SHADOW_IT_HIJACK') {
+                    tagHtml = '<span class="status-pill pill-review" style="font-size:10px; padding:2px 6px; background:rgba(255,149,0,0.15); color:#ff9500; border:1px solid rgba(255,149,0,0.3);">&#9889; SHADOW IT HIJACK</span>';
+                } else if (tag === 'HNDL_GOZLEM_DWELL' || tag === 'DOGRULANIYOR_DWELL' || tag === 'GOLGE_IT_GOZLEM' || tag === 'HNDL_OBSERVE_DWELL' || tag === 'VERIFYING_DWELL' || tag === 'SHADOW_IT_OBSERVE') {
+                    tagHtml = '<span class="status-pill pill-review" style="font-size:10px; padding:2px 6px;">&#9201; Dwell Observation</span>';
+                } else if (tag === 'CDN_MUAFIYETI' || tag === 'CDN_EXEMPTION') {
+                    tagHtml = '<span class="status-pill pill-compliant" style="font-size:10px; padding:2px 6px; background:rgba(0,229,255,0.12); color:var(--accent-cyan); border:1px solid rgba(0,229,255,0.3);">&#10003; CDN Exempt</span>';
                 } else {
-                    tagHtml = '<span class="status-pill pill-compliant" style="font-size:10px; padding:2px 6px;">&#10003; Normal Rota</span>';
+                    tagHtml = '<span class="status-pill pill-compliant" style="font-size:10px; padding:2px 6px;">&#10003; Normal Route</span>';
                 }
 
                 let actionHtml = '';
                 if (isShadow) {
                     actionHtml = `
-                        <button type="button" class="btn-preset" style="padding:4px 8px; font-size:11px; display:inline-flex; align-items:center; gap:4px; border-color:rgba(255,149,0,0.5); color:#ff9500; background:rgba(255,149,0,0.1); cursor:pointer;" onclick="promoteShadowPrefix('${escapeHtml(ev.prefix)}', ${ev.origin_as || 0})" title="Varlığı CBOM'a Kaydet ve Tara">
-                            <span>&#10010;</span> CBOM'a Ekle & Tara
+                        <button type="button" class="btn-preset" style="padding:4px 8px; font-size:11px; display:inline-flex; align-items:center; gap:4px; border-color:rgba(255,149,0,0.5); color:#ff9500; background:rgba(255,149,0,0.1); cursor:pointer;" onclick="promoteShadowPrefix('${escapeHtml(ev.prefix)}', ${ev.origin_as || 0})" title="Register Asset to CBOM and Scan">
+                            <span>&#10010;</span> Add to CBOM & Scan
                         </button>
                     `;
                 } else {
-                    actionHtml = `<span style="color:var(--text-muted); font-size:11px;">İzlendi</span>`;
+                    actionHtml = `<span style="color:var(--text-muted); font-size:11px;">Monitored</span>`;
                 }
 
                 tr.innerHTML = `
                     <td style="font-family:monospace; font-size:11.5px; color:var(--text-secondary); white-space:nowrap;">${escapeHtml(ev.timestamp || '-')}</td>
                     <td>
                         <strong style="color:#fff; font-family:monospace; font-size:13px;">${escapeHtml(ev.prefix || '-')}</strong>
-                        ${isSub ? `<div style="font-size:10.5px; color:#ff453a; margin-top:2px;">&#9888; Subprefix Anonsu</div>` : ''}
+                        ${isSub ? `<div style="font-size:10.5px; color:#ff453a; margin-top:2px;">&#9888; Subprefix Announcement</div>` : ''}
                     </td>
                     <td>${originHtml}</td>
                     <td>${rpkiBadge}</td>
@@ -15511,7 +15605,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             }
 
             section.style.display = 'block';
-            if (countBadge) countBadge.textContent = `${hijacks.length} Kritik Hijack`;
+            if (countBadge) countBadge.textContent = `${hijacks.length} Critical Hijacks`;
 
             list.innerHTML = '';
             hijacks.slice(0, 5).forEach(h => {
@@ -15522,27 +15616,27 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     <div>
                         <div style="display:flex; align-items:center; gap:8px;">
                             <strong style="color:#fff; font-family:monospace; font-size:13.5px;">${escapeHtml(h.prefix)}</strong>
-                            <span class="status-pill pill-critical" style="font-size:10px; padding:1px 6px;">YETKİSİZ AS${escapeHtml(String(h.origin_as || ''))}</span>
+                            <span class="status-pill pill-critical" style="font-size:10px; padding:1px 6px;">UNAUTHORIZED AS${escapeHtml(String(h.origin_as || ''))}</span>
                             ${h.is_subprefix ? '<span class="status-pill pill-critical" style="font-size:10px; padding:1px 6px; background:#ff453a; color:#fff;">SUBPREFIX LPM</span>' : ''}
                             <span style="font-size:11px; color:var(--text-muted);">${escapeHtml(h.timestamp)}</span>
                         </div>
                         <div style="font-size:12px; color:#ff8080; margin-top:4px;">
-                            Beklenen: <strong>AS${escapeHtml(String(h.expected_as || '-'))}</strong> &rarr; Anons Edilen: <strong>AS${escapeHtml(String(h.origin_as || '-'))}</strong> | RPKI: <strong>${escapeHtml(h.rpki_status)}</strong>
+                            Expected: <strong>AS${escapeHtml(String(h.expected_as || '-'))}</strong> &rarr; Announced: <strong>AS${escapeHtml(String(h.origin_as || '-'))}</strong> | RPKI: <strong>${escapeHtml(h.rpki_status)}</strong>
                         </div>
                         ${corr && corr.target ? `
                             <div style="font-size:11.5px; color:var(--accent-cyan); margin-top:3px;">
-                                &#128279; CBOM Hedefi: <strong>${escapeHtml(corr.target)}</strong> (${escapeHtml(corr.service_name || '')}) &mdash; <span style="color:#ff453a; font-weight:700;">HNDL Kriptografik Risk</span>
+                                &#128279; CBOM Target: <strong>${escapeHtml(corr.target)}</strong> (${escapeHtml(corr.service_name || '')}) &mdash; <span style="color:#ff453a; font-weight:700;">HNDL Cryptographic Risk</span>
                             </div>
                         ` : ''}
                     </div>
-                    <span style="font-size:11px; color:#ffb3b3; white-space:nowrap; font-weight:600;">Acil Müdahale Gerekir</span>
+                    <span style="font-size:11px; color:#ffb3b3; white-space:nowrap; font-weight:600;">Immediate Action Required</span>
                 `;
                 list.appendChild(item);
             });
         }
 
         /* ---------------------------------------------------- */
-        /* Sentetik BGP Test Sinyali Modal Fonksiyonları       */
+        /* Synthetic BGP Test Signal Modal Functions            */
         /* ---------------------------------------------------- */
         function openBgpTestModal() {
             const m = document.getElementById('bgpTestModal');
@@ -15594,7 +15688,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const asPathStr = (document.getElementById('bgpTestAsPath').value || '').trim();
 
             if (!prefix || isNaN(originAs)) {
-                showNotice('Eksik Parametre', 'Lütfen geçerli bir prefix (CIDR) ve Origin ASN giriniz.');
+                showNotice('Missing Parameter', 'Please enter a valid prefix (CIDR) and Origin ASN.');
                 return;
             }
 
@@ -15617,23 +15711,23 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                     const isAnom = ev.is_anomaly;
                     const isHndl = ev.is_hndl_threat;
                     showNotice(
-                        isHndl ? 'Kritik HNDL Hijack Alarmı!' : (isAnom ? 'BGP Anomali Sinyali Oluştu' : 'Normal BGP Olayı İşlendi'),
-                        `'${prefix}' prefix'i için AS${originAs} kaynaklı anons işlendi. Durum: ${ev.status_tag || 'OK'}.`,
+                        isHndl ? 'Critical HNDL Hijack Alert!' : (isAnom ? 'BGP Anomaly Signal Detected' : 'Normal BGP Event Processed'),
+                        `Announcement from AS${originAs} for prefix '${prefix}' processed. Status: ${ev.status_tag || 'OK'}.`,
                         isHndl ? '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>' : (isAnom ? '<span style="font-size:38px; color:#ff9500;">&#9888;</span>' : '<span style="font-size:38px; color:#4cd964;">&#10003;</span>')
                     );
                     await fetchBgpData(false);
                 } else {
-                    showNotice('Hata', data.error || 'BGP test sinyali enjekte edilemedi.', '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                    showNotice('Error', data.error || 'Failed to inject BGP test signal.', '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
                 }
             } catch (err) {
-                showNotice('Hata', 'İstek başarısız: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                showNotice('Error', 'Request failed: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
             }
         }
 
         async function clearBgpEventsData() {
             showConfirm(
-                'BGP Kayıtlarını Temizle',
-                'Tüm geçmiş BGP telemetri kayıtları ve tespit edilen anomali günlükleri temizlenecektir. Devam etmek istiyor musunuz?',
+                'Clear BGP Logs',
+                'All historical BGP telemetry records and detected anomaly logs will be cleared. Do you want to continue?',
                 async () => {
                     try {
                         const res = await apiFetch('/api/bgp/clear-events', {
@@ -15642,13 +15736,13 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                             body: JSON.stringify({})
                         });
                         if (res.ok) {
-                            showToast('Tüm BGP olay kayıtları temizlendi.', 'info');
+                            showToast('All BGP event logs cleared.', 'info');
                             await fetchBgpData(false);
                         } else {
-                            showToast('BGP günlükleri temizlenirken hata oluştu.', 'error');
+                            showToast('Error occurred while clearing BGP logs.', 'error');
                         }
                     } catch (err) {
-                        showToast('Hata: ' + err.message, 'error');
+                        showToast('Error: ' + err.message, 'error');
                     }
                 }
             );
@@ -15656,8 +15750,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
         async function promoteShadowPrefix(prefix, originAs) {
             showConfirm(
-                'Gölge IT Varlığını CBOM Envanterine Al',
-                `'${prefix}' (Origin: AS${originAs}) kurumsal CBOM kripto envanterine kaydedilecek ve otomatik PQC taraması başlatılacaktır. Onaylıyor musunuz?`,
+                'Promote Shadow IT Asset to CBOM Inventory',
+                `'${prefix}' (Origin: AS${originAs}) will be registered in the enterprise CBOM crypto inventory and an automatic PQC scan will be started. Do you confirm?`,
                 async () => {
                     try {
                         const res = await apiFetch('/api/bgp/promote-to-cbom', {
@@ -15667,21 +15761,21 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                         });
                         const data = await res.json();
                         if (res.ok && data.status === 'ok') {
-                            showNotice('Başarılı', `'${prefix}' varlığı CBOM envanterine dahil edildi ve izlenen prefix listesine eklendi.`);
+                            showNotice('Success', `Asset '${prefix}' was added to the CBOM inventory and appended to the monitored prefix list.`);
                             await fetchBgpData(false);
                             await fetchInventory(false);
                         } else {
-                            showNotice('Hata', data.error || "Varlık CBOM'a eklenemedi.", '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                            showNotice('Error', data.error || 'Failed to add asset to CBOM.', '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
                         }
                     } catch (err) {
-                        showNotice('Hata', 'İşlem başarısız: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                        showNotice('Error', 'Operation failed: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
                     }
                 }
             );
         }
 
         /* ---------------------------------------------------- */
-        /* BGP Ayarları (bgp-settings) Fonksiyonları            */
+        /* BGP Settings (bgp-settings) Functions                */
         /* ---------------------------------------------------- */
         async function fetchBgpSettings() {
             try {
@@ -15716,12 +15810,12 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 
                 if (badge) {
                     badge.innerHTML = cfg.enabled 
-                        ? '<span style="width:6px; height:6px; background:var(--success); border-radius:50%; display:inline-block; margin-right:5px;"></span> BGP Motoru Aktif'
-                        : '<span style="width:6px; height:6px; background:var(--text-muted); border-radius:50%; display:inline-block; margin-right:5px;"></span> BGP Motoru Devre Dışı';
+                        ? '<span style="width:6px; height:6px; background:var(--success); border-radius:50%; display:inline-block; margin-right:5px;"></span> BGP Engine Active'
+                        : '<span style="width:6px; height:6px; background:var(--text-muted); border-radius:50%; display:inline-block; margin-right:5px;"></span> BGP Engine Disabled';
                     badge.className = cfg.enabled ? 'status-pill pill-compliant' : 'status-pill pill-operational';
                 }
             } catch (err) {
-                console.error('BGP ayarları alınamadı:', err);
+                console.error('Failed to load BGP settings:', err);
             }
         }
 
@@ -15730,8 +15824,8 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             const badge = document.getElementById('bgpStatusBadge');
             if (badge && elEn) {
                 badge.innerHTML = elEn.checked 
-                    ? '<span style="width:6px; height:6px; background:var(--success); border-radius:50%; display:inline-block; margin-right:5px;"></span> BGP Motoru Aktif'
-                    : '<span style="width:6px; height:6px; background:var(--text-muted); border-radius:50%; display:inline-block; margin-right:5px;"></span> BGP Motoru Devre Dışı';
+                    ? '<span style="width:6px; height:6px; background:var(--success); border-radius:50%; display:inline-block; margin-right:5px;"></span> BGP Engine Active'
+                    : '<span style="width:6px; height:6px; background:var(--text-muted); border-radius:50%; display:inline-block; margin-right:5px;"></span> BGP Engine Disabled';
                 badge.className = elEn.checked ? 'status-pill pill-compliant' : 'status-pill pill-operational';
             }
         }
@@ -15749,10 +15843,10 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             try {
                 parsedPrefixes = JSON.parse(elPrefixes.value || '[]');
                 if (!Array.isArray(parsedPrefixes)) {
-                    throw new Error('Prefix listesi JSON array formatında olmalıdır.');
+                    throw new Error('Prefix list must be in JSON array format.');
                 }
             } catch (err) {
-                showNotice('Geçersiz JSON', 'Prefix listesi geçerli bir JSON array olmalıdır: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                showNotice('Invalid JSON', 'Prefix list must be a valid JSON array: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
                 return;
             }
 
@@ -15776,13 +15870,13 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 });
                 const data = await res.json();
                 if (res.ok) {
-                    showNotice('Başarılı', 'BGP rota ve prefix yapılandırması güncellendi.');
+                    showNotice('Success', 'BGP route and prefix configuration updated.');
                     await fetchBgpSettings();
                 } else {
-                    showNotice('Hata', data.error || 'Ayarlar kaydedilemedi.', '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                    showNotice('Error', data.error || 'Failed to save settings.', '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
                 }
             } catch (err) {
-                showNotice('Hata', 'İstek başarısız: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
+                showNotice('Error', 'Request failed: ' + err.message, '<span style="font-size:38px; color:#ff3b30;">&#9888;</span>');
             }
         }
 
@@ -15797,7 +15891,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
             setInterval(updateHndlNavBadge, 15000);
             setInterval(updateBgpNavBadge, 15000);
 
-            // Klavye (Esc) ile Menü Kapatma Desteği
+            // Keyboard (Esc) support to close menu
             document.addEventListener('keydown', (e) => {
                 if (e.key === 'Escape') {
                     const drawer = document.getElementById('drawerMenu');
@@ -15807,7 +15901,7 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
                 }
             });
 
-            // Hamburger butonu ve Kullanıcı avatar butonu doğrudan dinleyicileri
+            // Direct listeners for Hamburger button and User Avatar button
             const btnHamburger = document.getElementById('btnHamburger');
             if (btnHamburger) {
                 btnHamburger.onclick = function(e) {
@@ -15835,8 +15929,10 @@ SCANNER_DASHBOARD_HTML = """<!DOCTYPE html>
 """
 
 # ---------------------------------------------------------------------------
-# HTTP İstek Yöneticisi (ScannerHTTPHandler)
+# HTTP Request Handler (ScannerHTTPHandler)
 # ---------------------------------------------------------------------------
+OPEN_SOURCE_MODE = os.environ.get("PANOPTEXTQ_OPEN_SOURCE_MODE", "0") == "1"
+
 class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     ssl_context = None
@@ -15942,7 +16038,24 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         elif path == "/api/license/status":
-            res_obj = license_manager.get_license_info()
+            if OPEN_SOURCE_MODE or os.environ.get("PANOPTEXTQ_OPEN_SOURCE_MODE", "0") == "1":
+                res_obj = {
+                    "status": "ACTIVE",
+                    "key": "OPEN-SOURCE-COMMUNITY",
+                    "license_id": "open-source",
+                    "machine_id": None,
+                    "name": "Panoptext.Q Community Edition (Open Source)",
+                    "expiry": None,
+                    "fingerprint": license_manager.get_machine_fingerprint(),
+                    "last_validated": datetime.now(timezone.utc).isoformat(),
+                    "next_check_in": None,
+                    "days_remaining": 9999,
+                    "error_message": None,
+                    "is_active": True,
+                    "open_source_mode": True,
+                }
+            else:
+                res_obj = license_manager.get_license_info()
             res = json.dumps(res_obj, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -15972,10 +16085,10 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(res)
             return
 
-        # Oturum Kontrolü (Aşağıdaki API'lar için oturum zorunludur)
+        # Session Verification (Authentication is required for the APIs below)
         token, sess = get_session_from_headers(self.headers)
         if not sess:
-            res = json.dumps({"error": "Oturum açmanız gerekmektedir (Yetkisiz Erişim)."}).encode("utf-8")
+            res = json.dumps({"error": "Authentication required (Unauthorized)."}).encode("utf-8")
             self.send_response(401)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(res)))
@@ -15983,11 +16096,11 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(res)
             return
 
-        # Lisans Denetimi (Gatekeeper): Lisans aktif değilse diğer tüm GET API'leri 403 ile engellenir
-        if not license_manager.is_license_active() and path != "/api/license/status":
+        # License Gatekeeper: Block all other GET APIs with 403 if the license is not active (bypassed in Open Source Mode)
+        if not (OPEN_SOURCE_MODE or os.environ.get("PANOPTEXTQ_OPEN_SOURCE_MODE", "0") == "1") and not license_manager.is_license_active() and path != "/api/license/status":
             res = json.dumps({
                 "error": "LICENSE_REQUIRED",
-                "message": "Panoptext.Q lisansı aktif değil. Lütfen Ayarlar > Lisans Yönetimi ekranından lisansınızı etkinleştirin."
+                "message": "Panoptext.Q license is not active. Please activate your license under Settings > License Management."
             }, ensure_ascii=False).encode("utf-8")
             self.send_response(403)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -16000,7 +16113,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             user_list = [
                 {
                     "username": u["username"],
-                    "role": u.get("role", "Güvenlik Uzmanı"),
+                    "role": u.get("role", "Security Analyst"),
                     "created_at": u.get("created_at", "-"),
                     "is_system": u.get("is_system", False)
                 }
@@ -16156,7 +16269,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                             matched = a
                             break
                     if matched is None:
-                        err_msg = json.dumps({"error": "İstenen bulgu envanterde bulunamadı."}).encode("utf-8")
+                        err_msg = json.dumps({"error": "Requested finding was not found in inventory."}).encode("utf-8")
                         self.send_response(404)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
                         self.send_header("Content-Length", str(len(err_msg)))
@@ -16168,10 +16281,10 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                     single_tpl = dict(PDF_TEMPLATE_CONFIG)
                     single_tpl["show_kpi_summary"] = False
                     target_disp = str(matched.get("target") or matched.get("id") or "finding")
-                    single_tpl["report_subtitle"] = f"Tekil Bulgu Detay Raporu - {target_disp}"
+                    single_tpl["report_subtitle"] = f"Single Finding Detailed Audit Report - {target_disp}"
                     pdf_bytes = generate_pdf_findings_report([matched], auditor=auditor, template_config=single_tpl)
                     safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", target_disp).strip("_") or "finding"
-                    filename = f"PanoptextQ_Bulgu_{safe_name}_{now_str}.pdf"
+                    filename = f"PanoptextQ_Finding_{safe_name}_{now_str}.pdf"
                 else:
                     pdf_bytes = generate_pdf_findings_report(SCANNED_ASSETS, auditor=auditor, template_config=PDF_TEMPLATE_CONFIG)
                     filename = f"PanoptextQ_Findings_Report_{now_str}.pdf"
@@ -16190,7 +16303,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.flush()
                 return
             except Exception as e:
-                err_msg = json.dumps({"error": f"PDF raporu üretilemedi: {str(e)}"}).encode("utf-8")
+                err_msg = json.dumps({"error": f"Failed to generate PDF report: {str(e)}"}).encode("utf-8")
                 self.send_response(500)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(err_msg)))
@@ -16222,7 +16335,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.flush()
                 return
             except Exception as e:
-                err_msg = json.dumps({"error": f"CBOM raporu üretilemedi: {str(e)}"}).encode("utf-8")
+                err_msg = json.dumps({"error": f"Failed to generate CBOM report: {str(e)}"}).encode("utf-8")
                 self.send_response(500)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(err_msg)))
@@ -16364,7 +16477,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
         try:
             payload = json.loads(body) if body else {}
         except Exception:
-            err_data = json.dumps({"error": "Geçersiz JSON istek gövdesi."}).encode("utf-8")
+            err_data = json.dumps({"error": "Invalid JSON request body."}).encode("utf-8")
             self.send_response(400)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(err_data)))
@@ -16372,7 +16485,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(err_data)
             return
 
-        # 1. Giriş (Login) İstekleri - Oturum gerektirmez
+        # 1. Login Requests - Does not require an active session
         if path == "/api/login":
             uname = payload.get("username", "").strip()
             passw = payload.get("password", "")
@@ -16381,7 +16494,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             if user and PASSWORD_HASHER.verify(passw, user["password_hash"]):
                 token, sess_meta = TOKEN_MANAGER.issue_token(
                     username=uname,
-                    role=user.get("role", "Sistem Yöneticisi (Admin)"),
+                    role=user.get("role", "System Administrator (Admin)"),
                     client_ip=self.client_address[0] if self.client_address else "",
                     ttl_seconds=req_ttl,
                 )
@@ -16393,7 +16506,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                     "expires_at": sess_meta["expires_at"],
                     "ttl_seconds": sess_meta["ttl_seconds"],
                     "username": uname,
-                    "role": user.get("role", "Sistem Yöneticisi (Admin)")
+                    "role": user.get("role", "System Administrator (Admin)")
                 }
                 res = json.dumps(res_obj).encode("utf-8")
                 self.send_response(200)
@@ -16405,7 +16518,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(res)
             else:
                 SyslogForwarder.send("AUTH_FAILURE", f"Failed authentication attempt for username '{uname}' from {self.client_address[0]} (invalid credentials).", severity=4)
-                err_data = json.dumps({"error": "Geçersiz kullanıcı adı veya şifre."}).encode("utf-8")
+                err_data = json.dumps({"error": "Invalid username or password."}).encode("utf-8")
                 self.send_response(401)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
@@ -16444,10 +16557,10 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(res)
             return
 
-        # 2. Diğer tüm POST işlemleri için Oturum Kontrolü
+        # 2. Session Verification for all other POST operations
         token, sess = get_session_from_headers(self.headers)
         if not sess:
-            err_data = json.dumps({"error": "Bu işlem için oturum açmanız gerekmektedir."}).encode("utf-8")
+            err_data = json.dumps({"error": "Authentication is required for this operation."}).encode("utf-8")
             self.send_response(401)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(err_data)))
@@ -16461,7 +16574,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             if success:
                 user = sess.get("username", "admin")
                 SyslogForwarder.send("LICENSE_ACTIVATED", f"Panoptext.Q license activated successfully by user '{user}'.", severity=5)
-                # Lisans aktifleştiğinde arka plan servislerini anında canlıya uyandır
+                # Immediately wake up background monitoring services when the license is activated
                 ct_monitor.set_cbom_assets_provider(lambda: SCANNED_ASSETS)
                 ct_monitor.set_event_callback(syslog_forward_ct_event)
                 ct_monitor.start_ct_monitor()
@@ -16484,7 +16597,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
         elif path == "/api/license/deactivate":
             user = sess.get("username", "admin")
             success, msg = license_manager.deactivate_license()
-            # Lisans kaldırıldığında arka plan servislerini durdur
+            # Stop background monitoring services when the license is deactivated
             ct_monitor.stop_ct_monitor()
             bgp_monitor.stop_bgp_monitor()
             SyslogForwarder.send("LICENSE_DEACTIVATED", f"Panoptext.Q license deactivated from this node by user '{user}'.", severity=4)
@@ -16496,11 +16609,11 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(res)
             return
 
-        # Lisans Denetimi (Gatekeeper): Lisans aktif değilse aktivasyon dışındaki TÜM POST istekleri 403 ile engellenir
-        if not license_manager.is_license_active():
+        # License Gatekeeper: Block all POST requests except activation with 403 if the license is not active (bypassed in Open Source Mode)
+        if not (OPEN_SOURCE_MODE or os.environ.get("PANOPTEXTQ_OPEN_SOURCE_MODE", "0") == "1") and not license_manager.is_license_active():
             err_data = json.dumps({
                 "error": "LICENSE_REQUIRED",
-                "message": "Panoptext.Q lisansı aktif değil. Tüm sistem fonksiyonları ve aksiyonlar durdurulmuştur."
+                "message": "Panoptext.Q license is not active. All system functions and actions have been suspended."
             }, ensure_ascii=False).encode("utf-8")
             self.send_response(403)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -16533,7 +16646,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 res = json.dumps({"status": "revoked", "token_id": target_id}).encode("utf-8")
                 self.send_response(200)
             else:
-                res = json.dumps({"error": "Token bulunamadı veya iptal yetkiniz yok."}).encode("utf-8")
+                res = json.dumps({"error": "Token not found or you do not have permission to revoke it."}).encode("utf-8")
                 self.send_response(404)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(res)))
@@ -16545,7 +16658,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             is_admin = "Admin" in str(sess.get("role", "")) or sess.get("username") == "admin"
             target_user = str(payload.get("username") or sess.get("username")).strip()
             if target_user != sess.get("username") and not is_admin:
-                res = json.dumps({"error": "Başka bir kullanıcının tokenlarını iptal etme yetkiniz yok."}).encode("utf-8")
+                res = json.dumps({"error": "You do not have permission to revoke another user's tokens."}).encode("utf-8")
                 self.send_response(403)
             else:
                 count = TOKEN_MANAGER.revoke_user_tokens(target_user)
@@ -16664,7 +16777,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                     if not isinstance(s, dict):
                         continue
                     s_id = str(s.get("id") or f"syslog-{int(time.time()*1000)%1000000}-{idx+1}").strip()
-                    s_name = str(s.get("name") or f"SIEM Entegrasyonu #{idx+1}").strip()[:80]
+                    s_name = str(s.get("name") or f"SIEM Integration #{idx+1}").strip()[:80]
                     s_en = bool(s.get("enabled", True))
                     s_proto = str(s.get("protocol", "UDP")).upper()
                     if s_proto not in ["UDP", "TCP"]:
@@ -16712,14 +16825,14 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 sanitized_servers = [
                     {
                         "id": "syslog-1",
-                        "name": "Birincil SIEM",
+                        "name": "Primary SIEM",
                         "enabled": enabled,
                         "protocol": protocol,
                         "host": host,
                         "port": port,
                         "facility": facility,
                         "app_name": app_name,
-                        "description": "Varsayılan SIEM Hedefi"
+                        "description": "Default SIEM Destination"
                     }
                 ]
 
@@ -16809,7 +16922,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                             PDF_TEMPLATE_CONFIG["custom_logo_width"] = w or 0
                             PDF_TEMPLATE_CONFIG["custom_logo_height"] = h or 0
                     except Exception as e:
-                        sys.stderr.write(f"Logo verisi gecersiz: {e}\n")
+                        sys.stderr.write(f"Invalid logo data: {e}\n")
                 else:
                     PDF_TEMPLATE_CONFIG["custom_logo_b64"] = ""
                     PDF_TEMPLATE_CONFIG["custom_logo_width"] = 0
@@ -16862,7 +16975,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 if finding_candidate and isinstance(finding_candidate, dict):
                     asset = finding_candidate
                 else:
-                    err_data = json.dumps({"error": "Varlık bulunamadı."}).encode("utf-8")
+                    err_data = json.dumps({"error": "Asset not found."}).encode("utf-8")
                     self.send_response(404)
                     self.send_header("Content-Type", "application/json; charset=utf-8")
                     self.send_header("Content-Length", str(len(err_data)))
@@ -16873,15 +16986,15 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             is_uncertain = bool(
                 asset.get("analyst_queue") or 
                 asset.get("classification") == "UNCERTAIN_REVIEW" or 
-                "BELİRSİZ" in str(asset.get("severity_label", "")) or 
-                "BELİRSİZ" in str(asset.get("classification_label", "")) or
-                "BELİRSİZ" in str(asset.get("hndl_verdict", "")) or
+                "UNCERTAIN" in str(asset.get("severity_label", "")).upper() or 
+                "UNCERTAIN" in str(asset.get("classification_label", "")).upper() or
+                "UNCERTAIN" in str(asset.get("hndl_verdict", "")).upper() or
                 asset.get("is_uncertain") or
                 asset.get("review_required")
             )
             if not is_uncertain:
                 err_data = json.dumps({
-                    "error": "Yapay zeka (AI) analizi güvenlik politikası gereği yalnızca 'BELİRSİZ: Analist İncelemesi Gerektirir' durumundaki bulgular için çalıştırılabilir.",
+                    "error": "Per security policy, AI analysis can only be executed for findings with status 'UNCERTAIN: Analyst Review Required'.",
                     "restricted": True
                 }, ensure_ascii=False).encode("utf-8")
                 self.send_response(400)
@@ -16909,13 +17022,13 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             asset_id = payload.get("asset_id") or payload.get("id")
             force_refresh = payload.get("force_refresh", False)
 
-            # Varlığı SCANNED_ASSETS içinden veya istek gövdesinden bul
+            # Locate the asset in SCANNED_ASSETS or from the request body
             asset = next((a for a in SCANNED_ASSETS if a.get("id") == asset_id), None)
             if not asset:
                 if payload.get("asset") and isinstance(payload["asset"], dict):
                     asset = payload["asset"]
                 else:
-                    err_data = json.dumps({"error": "Varlık (Asset) bulunamadı."}).encode("utf-8")
+                    err_data = json.dumps({"error": "Asset not found."}).encode("utf-8")
                     self.send_response(404)
                     self.send_header("Content-Type", "application/json; charset=utf-8")
                     self.send_header("Content-Length", str(len(err_data)))
@@ -16926,13 +17039,13 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             is_uncertain = bool(
                 asset.get("analyst_queue") or 
                 asset.get("classification") == "UNCERTAIN_REVIEW" or 
-                "BELİRSİZ" in str(asset.get("severity_label", "")) or 
-                "BELİRSİZ" in str(asset.get("classification_label", "")) or
+                "UNCERTAIN" in str(asset.get("severity_label", "")).upper() or 
+                "UNCERTAIN" in str(asset.get("classification_label", "")).upper() or
                 asset.get("review_required")
             )
             if not is_uncertain and not payload.get("force_allow_all"):
                 err_data = json.dumps({
-                    "error": "Yapay Zeka (AI) analizi güvenlik politikası gereği yalnızca 'BELİRSİZ: Analist İncelemesi Gerektirir' durumundaki bulgular için çalıştırılabilir.",
+                    "error": "Per security policy, AI analysis can only be executed for findings with status 'UNCERTAIN: Analyst Review Required'.",
                     "restricted": True,
                     "status": "restricted"
                 }, ensure_ascii=False).encode("utf-8")
@@ -16947,7 +17060,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             canonical_json = json.dumps(deterministic_input, sort_keys=True, ensure_ascii=False)
             raw_sha256 = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
 
-            # Önbellek Denetimi (Deterministik tutarlılık ve hız garantisi)
+            # Cache Check (Ensures deterministic consistency and low latency)
             if not force_refresh and raw_sha256 in LLM_BRIEFING_CACHE:
                 cached_res = LLM_BRIEFING_CACHE[raw_sha256]
                 res_bytes = json.dumps(cached_res, ensure_ascii=False).encode("utf-8")
@@ -16968,7 +17081,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                     briefing = provider.generate_briefing(deterministic_input)
                     is_llm = True
                 except Exception as ex:
-                    fallback_note = f"LLM çağrısı başarısız ({str(ex)}). Güvenli deterministik kural şablonuna dönüldü."
+                    fallback_note = f"LLM call failed ({str(ex)}). Reverted to safe deterministic rule template."
                     sys.stderr.write(f"LLM Generation fallback: {ex}\n")
                     briefing = DeterministicTemplateBriefingGenerator.generate(deterministic_input)
             else:
@@ -16986,7 +17099,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             ai_note = generate_ai_uncertain_finding_note(asset)
             asset["ai_analyst_note"] = ai_note
 
-            # Yanıt zarfı: Severity & zafiyet skoru deterministik veriden zorunlu alınır
+            # Response envelope: Severity and vulnerability score are strictly derived from deterministic data
             response_obj = {
                 "status": "ok",
                 "asset_id": asset.get("id"),
@@ -17021,7 +17134,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             try:
                 target = payload.get("target")
                 if not target:
-                    raise ValueError("Hedef (target) belirtilmedi.")
+                    raise ValueError("Target not specified.")
                 result = PQCNetworkScanner.scan_target(target)
                 response_data = json.dumps(result, ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
@@ -17054,18 +17167,18 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         elif path == "/api/topology":
-            name = payload.get("name", "İsimsiz Segment").strip()
+            name = payload.get("name", "Unnamed Segment").strip()
             cidr = payload.get("cidr", "").strip()
-            criticality = payload.get("criticality", "Kurumsal İç Ağ (LAN)").strip()
+            criticality = payload.get("criticality", "Enterprise Internal Network (LAN)").strip()
             color = payload.get("color", "#00e5ff").strip()
             description = payload.get("description", "").strip()
             edit_id = payload.get("id")
 
-            # CIDR Doğrulama
+            # CIDR Validation
             try:
                 ipaddress.ip_network(cidr, strict=False)
             except Exception as e:
-                err_data = json.dumps({"error": f"Geçersiz CIDR formatı ({cidr}): {str(e)}"}).encode("utf-8")
+                err_data = json.dumps({"error": f"Invalid CIDR format ({cidr}): {str(e)}"}).encode("utf-8")
                 self.send_response(400)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(err_data)))
@@ -17086,7 +17199,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                     SyslogForwarder.send("TOPOLOGY_UPDATED", f"User '{user}' updated network topology segment '{name}' (ID: {edit_id}, CIDR: {cidr}).", severity=6)
                     res = json.dumps({"status": "updated", "segment": existing}).encode("utf-8")
                 else:
-                    err_data = json.dumps({"error": "Düzenlenecek segment bulunamadı."}).encode("utf-8")
+                    err_data = json.dumps({"error": "Segment to edit was not found."}).encode("utf-8")
                     self.send_response(404)
                     self.send_header("Content-Type", "application/json; charset=utf-8")
                     self.send_header("Content-Length", str(len(err_data)))
@@ -17130,7 +17243,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         elif path == "/api/sniffer/test":
-            # Destination IP'yi birincil referans olarak al
+            # Use Destination IP as the primary reference
             dst_ip = payload.get("dst_ip") or payload.get("target_ip") or payload.get("ip") or payload.get("src_ip", "192.0.2.10")
             dst_ip = str(dst_ip).strip()
             src_ip = payload.get("src_ip", "10.0.0.55")
@@ -17142,7 +17255,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             port = int(payload.get("port", payload.get("dst_port", 8443)))
             protocol = payload.get("protocol", payload.get("tls_version", "TLSv1.3"))
             cipher = payload.get("cipher", payload.get("cipher_name", "TLS_AES_256_GCM_SHA384"))
-            kex = payload.get("kex", payload.get("kex_status", "PQC Hibrit (X25519MLKEM768)"))
+            kex = payload.get("kex", payload.get("kex_status", "PQC Hybrid (X25519MLKEM768)"))
 
             record = PassiveNetworkSniffer.process_captured_packet(
                 src_ip=src_ip,
@@ -17162,7 +17275,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
 
         elif path == "/api/tasks":
             try:
-                name = payload.get("name", "İsimsiz Görev")
+                name = payload.get("name", "Unnamed Task")
                 cidr = payload.get("cidr") or payload.get("target", "")
                 ports = payload.get("ports", "443, 8443")
                 passive_sniffing = bool(payload.get("passive_sniffing", False))
@@ -17173,13 +17286,13 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
 
                 if passive_sniffing or str(interval_raw) == "-2":
                     interval = -2
-                    interval_label = "Sürekli Dinleme (Açık/Kapalı)"
+                    interval_label = "Continuous Sniffing (On/Off)"
                     start_time = "-"
-                    next_run_str = "Sürekli Dinleme (Açık/Kapalı)"
+                    next_run_str = "Continuous Sniffing (On/Off)"
                     next_run_ts = None
-                elif str(interval_raw).lower() in ["manual", "manuel", "-1"]:
+                elif str(interval_raw).lower() in ["manual", "-1"]:
                     interval = -1
-                    interval_label = "Manuel"
+                    interval_label = "Manual"
                     now = datetime.now(timezone.utc)
                     next_run_str, next_run_ts = calculate_next_run(interval, start_time, now)
                 else:
@@ -17188,15 +17301,15 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                     except Exception:
                         interval = 15
                     interval_map = {
-                        -1: "Manuel",
-                        -2: "Sürekli Dinleme (Açık/Kapalı)",
-                        5: "Her 5 Dakikada Bir",
-                        15: "Her 15 Dakikada Bir",
-                        60: "Her 1 Saatte Bir",
-                        1440: "Günde 1 Kez",
-                        0: "Yalnızca 1 Kez"
+                        -1: "Manual",
+                        -2: "Continuous Sniffing (On/Off)",
+                        5: "Every 5 Minutes",
+                        15: "Every 15 Minutes",
+                        60: "Every 1 Hour",
+                        1440: "Once Daily",
+                        0: "Run Once"
                     }
-                    interval_label = interval_map.get(interval, f"Her {interval} Dakikada Bir")
+                    interval_label = interval_map.get(interval, f"Every {interval} Minutes")
                     now = datetime.now(timezone.utc)
                     next_run_str, next_run_ts = calculate_next_run(interval, start_time, now)
 
@@ -17211,7 +17324,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                     "interval_label": interval_label,
                     "start_time": start_time,
                     "status": "STOPPED" if passive_sniffing else "ACTIVE",
-                    "status_msg": "Kapalı (Dinlemeyi Başlatmak için ▶ butonuna basın)" if passive_sniffing else ("Manuel (Taramaya Hazır)" if interval == -1 else "Planlandı"),
+                    "status_msg": "Off (Press ▶ to start sniffing)" if passive_sniffing else ("Manual (Ready to Scan)" if interval == -1 else "Scheduled"),
                     "passive_sniffing": passive_sniffing,
                     "last_run": None,
                     "next_run": next_run_str,
@@ -17258,7 +17371,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             task = next((t for t in SCHEDULED_TASKS if t["id"] == task_id), None)
             if task:
                 if task.get("status") == "RUNNING" and task.get("progress", {}).get("is_running"):
-                    res = json.dumps({"status": "already_running", "message": "Görev şu anda zaten çalışıyor."}).encode("utf-8")
+                    res = json.dumps({"status": "already_running", "message": "Task is already running."}).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json; charset=utf-8")
                     self.send_header("Content-Length", str(len(res)))
@@ -17267,7 +17380,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                     return
 
                 is_resumed = (task.get("status") == "PAUSED")
-                # SENKRON DURUM GÜNCELLEMESİ (Client anında RUNNING görsün)
+                # SYNCHRONOUS STATUS UPDATE (So the client immediately sees RUNNING)
                 task["status"] = "RUNNING"
                 prog = task.setdefault("progress", {})
                 prog["is_running"] = True
@@ -17276,15 +17389,15 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 task["last_run"] = now.strftime("%Y-%m-%d %H:%M:%S UTC")
 
                 if task.get("passive_sniffing"):
-                    task["status_msg"] = "● Canlı Dinlemede (Açık) - Ağ paketleri dinleniyor..."
+                    task["status_msg"] = "● Live Sniffing (On) - Listening to network packets..."
                     prog["percent"] = 100
                 elif is_resumed:
                     pct = prog.get("percent", 0)
                     cur_h = prog.get("current_host", "-")
                     cur_p = prog.get("current_port", "-")
-                    task["status_msg"] = f"Taranıyor (Devam ediyor: {cur_h}:{cur_p} - %{pct})"
+                    task["status_msg"] = f"Scanning (Resuming: {cur_h}:{cur_p} - {pct}%)"
                 else:
-                    task["status_msg"] = "Taranıyor (Ağ ve hedef portlar taranıyor...)"
+                    task["status_msg"] = "Scanning (Probing network and target ports...)"
                     prog["percent"] = 0
                     prog["current_index"] = 0
 
@@ -17294,7 +17407,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 res = json.dumps({"status": "started", "is_resumed": is_resumed, "task": task}, ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
             else:
-                res = json.dumps({"error": "Görev bulunamadı"}).encode("utf-8")
+                res = json.dumps({"error": "Task not found."}).encode("utf-8")
                 self.send_response(404)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(res)))
@@ -17307,27 +17420,27 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             task = next((t for t in SCHEDULED_TASKS if t["id"] == task_id), None)
             if task:
                 if task.get("status") == "PAUSED":
-                    res = json.dumps({"status": "already_paused", "message": "Görev zaten duraklatılmış durumda."}).encode("utf-8")
+                    res = json.dumps({"status": "already_paused", "message": "Task is already paused."}).encode("utf-8")
                 elif task.get("status") != "RUNNING":
-                    res = json.dumps({"status": "not_running", "message": "Yalnızca çalışan bir görev duraklatılabilir."}).encode("utf-8")
+                    res = json.dumps({"status": "not_running", "message": "Only a running task can be paused."}).encode("utf-8")
                 else:
                     task["status"] = "PAUSED"
                     prog = task.setdefault("progress", {})
                     prog["is_running"] = False
                     prog["is_paused"] = True
                     if task.get("passive_sniffing"):
-                        task["status_msg"] = "⏸ Dinleme Geçici Olarak Duraklatıldı (Kapalı)"
+                        task["status_msg"] = "⏸ Sniffing Temporarily Paused (Off)"
                     else:
                         pct = prog.get("percent", 0)
                         cur_h = prog.get("current_host", "-")
                         cur_p = prog.get("current_port", "-")
-                        task["status_msg"] = f"Duraklatıldı (%{pct} - Kaldığı yer: {cur_h}:{cur_p})"
+                        task["status_msg"] = f"Paused ({pct}% - Stopped at: {cur_h}:{cur_p})"
                     user = sess.get("username", "admin") if sess else "admin"
                     SyslogForwarder.send("JOB_PAUSED", f"User '{user}' paused task '{task.get('name')}' (ID: {task_id}).", severity=5)
                     res = json.dumps({"status": "paused", "task": task}, ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
             else:
-                res = json.dumps({"error": "Görev bulunamadı"}).encode("utf-8")
+                res = json.dumps({"error": "Task not found."}).encode("utf-8")
                 self.send_response(404)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(res)))
@@ -17347,11 +17460,11 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 prog["current_host"] = "-"
                 prog["current_port"] = "-"
                 if task.get("passive_sniffing"):
-                    task["status_msg"] = "○ Dinleme Kullanıcı Tarafından Kapatıldı (Durduruldu)"
-                    task["next_run"] = "Sürekli Dinleme (Açık/Kapalı)"
+                    task["status_msg"] = "○ Sniffing Disabled by User (Stopped)"
+                    task["next_run"] = "Continuous Sniffing (On/Off)"
                     task["next_run_ts"] = None
                 else:
-                    task["status_msg"] = "Tarama kullanıcı tarafından tamamen durduruldu"
+                    task["status_msg"] = "Scan completely stopped by user"
                     finish_task_schedule(task)
                     task["status"] = "STOPPED"
                 user = sess.get("username", "admin") if sess else "admin"
@@ -17359,7 +17472,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 res = json.dumps({"status": "stopped", "task": task}, ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
             else:
-                res = json.dumps({"error": "Görev bulunamadı"}).encode("utf-8")
+                res = json.dumps({"error": "Task not found."}).encode("utf-8")
                 self.send_response(404)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(res)))
@@ -17380,29 +17493,29 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
 
                 if task.get("passive_sniffing"):
                     task["interval_minutes"] = -2
-                    task["interval_label"] = "Sürekli Dinleme (Açık/Kapalı)"
+                    task["interval_label"] = "Continuous Sniffing (On/Off)"
                     task["start_time"] = "-"
-                    task["next_run"] = "Sürekli Dinleme (Açık/Kapalı)"
+                    task["next_run"] = "Continuous Sniffing (On/Off)"
                     task["next_run_ts"] = None
                 else:
                     interval_raw = payload.get("interval_minutes", task.get("interval_minutes", 15))
-                    if str(interval_raw).lower() in ["manual", "manuel", "-1"]:
+                    if str(interval_raw).lower() in ["manual", "-1"]:
                         interval = -1
-                        interval_label = "Manuel"
+                        interval_label = "Manual"
                     else:
                         try:
                             interval = int(interval_raw)
                         except Exception:
                             interval = 15
                         interval_map = {
-                            -1: "Manuel",
-                            5: "Her 5 Dakikada Bir",
-                            15: "Her 15 Dakikada Bir",
-                            60: "Her 1 Saatte Bir",
-                            1440: "Günde 1 Kez",
-                            0: "Yalnızca 1 Kez"
+                            -1: "Manual",
+                            5: "Every 5 Minutes",
+                            15: "Every 15 Minutes",
+                            60: "Every 1 Hour",
+                            1440: "Once Daily",
+                            0: "Run Once"
                         }
-                        interval_label = interval_map.get(interval, f"Her {interval} Dakikada Bir")
+                        interval_label = interval_map.get(interval, f"Every {interval} Minutes")
 
                     start_time = payload.get("start_time", task.get("start_time", "03:00")).strip()
                     if not start_time:
@@ -17419,7 +17532,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 res = json.dumps({"status": "updated", "task": task}, ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
             else:
-                res = json.dumps({"error": "Görev bulunamadı"}).encode("utf-8")
+                res = json.dumps({"error": "Task not found."}).encode("utf-8")
                 self.send_response(404)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(res)))
@@ -17443,16 +17556,16 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
         elif path == "/api/users":
             new_uname = payload.get("username", "").strip()
             new_pass = payload.get("password", "").strip()
-            new_role = payload.get("role", "Güvenlik Uzmanı (Analist)").strip()
+            new_role = payload.get("role", "Security Analyst").strip()
 
             if not new_uname or len(new_uname) < 3:
-                err_data = json.dumps({"error": "Kullanıcı adı en az 3 karakter olmalıdır."}).encode("utf-8")
+                err_data = json.dumps({"error": "Username must be at least 3 characters long."}).encode("utf-8")
                 self.send_response(400)
             elif new_uname in USERS:
-                err_data = json.dumps({"error": "Bu kullanıcı adı zaten kayıtlı."}).encode("utf-8")
+                err_data = json.dumps({"error": "This username is already registered."}).encode("utf-8")
                 self.send_response(400)
             elif len(new_pass) < 6:
-                err_data = json.dumps({"error": "Şifre en az 6 karakter olmalıdır."}).encode("utf-8")
+                err_data = json.dumps({"error": "Password must be at least 6 characters long."}).encode("utf-8")
                 self.send_response(400)
             else:
                 now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -17475,7 +17588,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
         elif path == "/api/users/change-password":
             uname = sess.get("username")
             if not uname or uname not in USERS:
-                err_data = json.dumps({"error": "Geçerli bir kullanıcı oturumu bulunamadı."}).encode("utf-8")
+                err_data = json.dumps({"error": "No valid user session found."}).encode("utf-8")
                 self.send_response(401)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(err_data)))
@@ -17488,7 +17601,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
 
             user = USERS[uname]
             if not PASSWORD_HASHER.verify(current_pass, user.get("password_hash", "")):
-                err_data = json.dumps({"error": "Mevcut şifreniz hatalı girildi."}).encode("utf-8")
+                err_data = json.dumps({"error": "Your current password is incorrect."}).encode("utf-8")
                 self.send_response(400)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(err_data)))
@@ -17497,7 +17610,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 return
 
             if not new_pass or len(new_pass) < 6:
-                err_data = json.dumps({"error": "Yeni şifre en az 6 karakter uzunluğunda olmalıdır."}).encode("utf-8")
+                err_data = json.dumps({"error": "New password must be at least 6 characters long."}).encode("utf-8")
                 self.send_response(400)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(err_data)))
@@ -17510,7 +17623,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
             TOKEN_MANAGER.revoke_user_tokens(uname)
             SyslogForwarder.send("AUTH_PASSWORD_CHANGED", f"User '{uname}' successfully changed account password and revoked existing sessions from {self.client_address[0]}.", severity=5)
 
-            res_data = json.dumps({"status": "ok", "message": "Şifreniz başarıyla güncellendi."}).encode("utf-8")
+            res_data = json.dumps({"status": "ok", "message": "Your password has been updated successfully."}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(res_data)))
@@ -17521,10 +17634,10 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
         elif path == "/api/users/delete":
             del_uname = payload.get("username", "").strip()
             if not del_uname or del_uname not in USERS:
-                err_data = json.dumps({"error": "Kullanıcı bulunamadı."}).encode("utf-8")
+                err_data = json.dumps({"error": "User not found."}).encode("utf-8")
                 self.send_response(404)
             elif USERS[del_uname].get("is_system") or del_uname == "admin":
-                err_data = json.dumps({"error": "Ana Sistem Yöneticisi ('admin') silinemez."}).encode("utf-8")
+                err_data = json.dumps({"error": "Primary System Administrator ('admin') cannot be deleted."}).encode("utf-8")
                 self.send_response(400)
             else:
                 del USERS[del_uname]
@@ -17560,7 +17673,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
 
         elif path == "/api/hndl/test-event":
             try:
-                test_domain = str(payload.get("domain") or "api.kurum.com").strip()
+                test_domain = str(payload.get("domain") or "api.enterprise.example").strip()
                 test_issuer = str(payload.get("issuer") or "CN=Rogue Malicious Authority, O=Unknown Rogue CA, C=RU").strip()
                 test_source = str(payload.get("source") or "TEST_INJECTION").strip()
                 event = ct_monitor.inject_test_event(test_domain, test_issuer, source=test_source)
@@ -17690,9 +17803,9 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 user = sess.get("username", "admin") if sess else "admin"
 
                 if not prefix:
-                    raise ValueError("Prefix belirtilmedi.")
+                    raise ValueError("Prefix not specified.")
 
-                # 1. Monitored prefixes listesine ekle (eğer yoksa)
+                # 1. Add to monitored prefixes list (if not already present)
                 cfg = bgp_monitor.get_bgp_config()
                 monitored = cfg.get("monitored_prefixes", [])
                 existing_prefixes = [p.get("prefix") for p in monitored if isinstance(p, dict)]
@@ -17709,9 +17822,9 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                         cfg["monitored_prefixes"] = monitored
                         bgp_monitor.update_bgp_config(cfg)
                     except Exception as p_err:
-                        print("Prefix config ekleme uyarısı:", p_err)
+                        print("Prefix config addition warning:", p_err)
 
-                # 2. CBOM / SCANNED_ASSETS içine yeni varlık olarak ekle
+                # 2. Enroll as a new asset in CBOM / SCANNED_ASSETS
                 asset_ip = prefix.split("/")[0]
                 existing_targets = [a.get("target") for a in SCANNED_ASSETS if isinstance(a, dict)]
                 promoted_target = f"{asset_ip}:443"
@@ -17728,14 +17841,14 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                             "target": promoted_target,
                             "ip": asset_ip,
                             "port": 443,
-                            "service_name": f"BGP Keşfedilen Varlık ({prefix})",
-                            "classification": "Gölge IT Envanter Alımı",
-                            "crypto_type": "Klasik Kripto",
-                            "kem_algorithm": "Bilinmiyor (Taranacak)",
-                            "sig_algorithm": "RSA-2048 / ECDSA (Varsayılan)",
+                            "service_name": f"BGP Discovered Asset ({prefix})",
+                            "classification": "Shadow IT Inventory Enrollment",
+                            "crypto_type": "Classical Cryptography",
+                            "kem_algorithm": "Unknown (Pending Scan)",
+                            "sig_algorithm": "RSA-2048 / ECDSA (Default)",
                             "risk_score": 75,
                             "tls_version": "TLS 1.2 / 1.3",
-                            "cipher_suite": "Beklemede",
+                            "cipher_suite": "Pending",
                             "last_scan": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
                             "status": "INVENTORY_ENROLLED",
                             "bgp_origin_as": origin_as
@@ -17744,7 +17857,7 @@ class ScannerHTTPHandler(http.server.SimpleHTTPRequestHandler):
                     save_scanned_assets(SCANNED_ASSETS)
 
                 SyslogForwarder.send("BGP_SHADOW_ASSET_ENROLLED", f"User '{user}' enrolled shadow BGP prefix '{prefix}' (Origin: AS{origin_as}) into CBOM crypto inventory.", severity=5)
-                res_bytes = json.dumps({"status": "ok", "message": f"Prefix '{prefix}' CBOM ve BGP izleme listesine başarıyla dahil edildi."}, ensure_ascii=False).encode("utf-8")
+                res_bytes = json.dumps({"status": "ok", "message": f"Prefix '{prefix}' has been successfully enrolled into CBOM and BGP monitoring."}, ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(res_bytes)))
@@ -17837,37 +17950,48 @@ def run():
         f"Panoptext.Q Post-Quantum (Profile={ACTIVE_TLS_PROFILE['name']}, "
         f"CertSource={cert_res['source']}, Sig={sig_alg}, "
         f"KEK={KMS_MANAGER.kek_provider.provider_type}, mTLS={MTLS_MODE}, "
-        f"TokenTTL={TOKEN_MANAGER.ttl_seconds}s) Aktif: https://localhost:{PORT}"
+        f"TokenTTL={TOKEN_MANAGER.ttl_seconds}s) Active: https://localhost:{PORT}"
     )
 
-    # Lisans Yöneticisi Başlatma
+    # License Manager Initialization
     license_manager.init_license_manager()
-    if license_manager.is_license_active():
-        lic_info = license_manager.get_license_info()
-        print(f"[LICENSE] Aktif lisans doğrulandı: {lic_info.get('name')} (Kalan: {lic_info.get('days_remaining')} gün)")
-        # HNDL Sinyal Korelasyon Katmanı (Faz 1: CT Log İzleme Motoru)
+    if OPEN_SOURCE_MODE or os.environ.get("PANOPTEXTQ_OPEN_SOURCE_MODE", "0") == "1":
+        print("[LICENSE] Open Source Mode enabled (PANOPTEXTQ_OPEN_SOURCE_MODE=1). License gatekeeper bypassed.")
+        # HNDL Signal Correlation Layer (Phase 1: CT Log Monitoring Engine)
         ct_monitor.set_cbom_assets_provider(lambda: SCANNED_ASSETS)
         ct_monitor.set_event_callback(syslog_forward_ct_event)
         ct_monitor.start_ct_monitor()
 
-        # BGP Rota & Hijack Anomali İzleme Motoru (Faz 2)
+        # BGP Route & Hijack Anomaly Monitoring Engine (Phase 2)
+        bgp_monitor.set_cbom_assets_provider(lambda: SCANNED_ASSETS)
+        bgp_monitor.set_event_callback(syslog_forward_bgp_event)
+        bgp_monitor.start_bgp_monitor()
+    elif license_manager.is_license_active():
+        lic_info = license_manager.get_license_info()
+        print(f"[LICENSE] Active license verified: {lic_info.get('name')} (Remaining: {lic_info.get('days_remaining')} days)")
+        # HNDL Signal Correlation Layer (Phase 1: CT Log Monitoring Engine)
+        ct_monitor.set_cbom_assets_provider(lambda: SCANNED_ASSETS)
+        ct_monitor.set_event_callback(syslog_forward_ct_event)
+        ct_monitor.start_ct_monitor()
+
+        # BGP Route & Hijack Anomaly Monitoring Engine (Phase 2)
         bgp_monitor.set_cbom_assets_provider(lambda: SCANNED_ASSETS)
         bgp_monitor.set_event_callback(syslog_forward_bgp_event)
         bgp_monitor.start_bgp_monitor()
     else:
-        print("[GATEKEEPER] Sistem LİSANSSIZ modda başlatıldı. BGP, CT ve tarama motorları kilitlendi.")
+        print("[GATEKEEPER] System started in UNLICENSED mode. BGP, CT, and scanning engines are locked.")
 
     threading.Thread(target=scheduler_worker, daemon=True).start()
 
     def initial_self_scan():
         time.sleep(1.0)
-        if not license_manager.is_license_active():
+        if not (OPEN_SOURCE_MODE or os.environ.get("PANOPTEXTQ_OPEN_SOURCE_MODE", "0") == "1") and not license_manager.is_license_active():
             return
         try:
             PQCNetworkScanner.scan_target("localhost:8443")
-            print("Panoptext.Q PQC X25519MLKEM768 Öz Denetim Taraması Tamamlandı.")
+            print("Panoptext.Q PQC X25519MLKEM768 Self-Audit Scan Completed.")
         except Exception as ex:
-            print("İlk tarama uyarısı:", ex)
+            print("Initial scan warning:", ex)
     threading.Thread(target=initial_self_scan, daemon=True).start()
 
     try:

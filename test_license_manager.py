@@ -147,7 +147,7 @@ class TestLicenseManager(unittest.TestCase):
 
         ok, msg = license_manager.activate_license("LIMIT-EXCEEDED-KEY")
         self.assertFalse(ok)
-        self.assertIn("başka bir sunucu/cihazda aktif edilmiştir", msg)
+        self.assertIn("already activated on another server/device", msg)
         self.assertFalse(license_manager.is_license_active())
 
     @patch("license_manager._http_request")
